@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!requirements.txt
+!bundle_mcp/
+!bundle_mcp/**/*.py
+!bundles/
+!bundles/**/*.py
+!inventory/
+!inventory/**/*.py
+!client/
+!client/**/*.py
