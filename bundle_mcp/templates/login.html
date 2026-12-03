@@ -5,27 +5,44 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in · {{ environment | upper }} portal</title>
   <link rel="stylesheet" href="/login.css">
+  {% if asking %}<script src="/login.js" defer></script>{% endif %}
 </head>
 <body>
   <main class="card">
-    <h1>Sign in to the portal</h1>
-    <p class="env env-{{ environment }}">{{ environment | upper }} portal</p>
+    <header class="card-header">
+      <div class="brand-row">
+        <img class="logo" src="/login-logo.png" alt="Olympia and Wesley" width="132" height="33">
+        <p class="env env-{{ environment }}">{{ environment | capitalize }} portal</p>
+      </div>
+      <h1>Sign in to the portal</h1>
+      {% if asking %}
+        <p class="description">{{ asking }} wants to create product bundles as you.</p>
+      {% endif %}
+    </header>
 
     {% if message %}
       <p class="alert" role="alert">{{ message }}</p>
     {% endif %}
 
     {% if asking %}
-      <p class="asking">{{ asking }} wants to create product bundles as you.</p>
+      <p class="credentials">Use the same username and password you use for the portal.</p>
+      <div class="password-notice" id="password-notice">
+        <strong>Update your portal password first</strong>
+        <p>Change your password in the portal before signing in here. Use your new password. Do not use the master password.</p>
+      </div>
       {# Keep the method, the action and the field names "request", "username" and "password": the server reads them. #}
       <form method="post" action="/login">
         <input type="hidden" name="request" value="{{ request_id }}">
-        <label>Username
+        <label>Portal username
           <input name="username" autocomplete="username" required autofocus>
         </label>
-        <label>Password
-          <input name="password" type="password" autocomplete="current-password" required>
-        </label>
+        <div>
+          <label for="portal-password">Portal password</label>
+          <div class="password-field">
+            <input id="portal-password" name="password" type="password" autocomplete="current-password" aria-describedby="password-notice" required>
+            <button class="password-toggle" type="button" aria-controls="portal-password" aria-label="Show password" hidden>Show</button>
+          </div>
+        </div>
         <button type="submit">Sign in</button>
       </form>
     {% endif %}
