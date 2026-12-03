@@ -1,0 +1,29 @@
+{
+  "created": true,
+  "replayed": false,
+  "bundle": {
+    "product_id": 1929,
+    "name": "ZZ TEST create 113625 - 2x Alpha - Lipoic Acid 25mg/ml, 1x Alcohol swabs (100ct) box",
+    "category_id": 15,
+    "category_name": "IV Kits",
+    "location_id": 1,
+    "visibility": "prescriptions",
+    "active": false,
+    "orderable": true,
+    "is_kit": true,
+    "is_bundle": true,
+    "sell": "100.00",
+    "cost": "20.00",
+    "assigned_accounts": 0,
+    "components": [
+      {"product_id": 1127, "quantity": 1, "name": "Alcohol swabs (100ct) box", "location_id": 1, "active": true},
+      {"product_id": 1661, "quantity": 2, "name": "Alpha - Lipoic Acid 25mg/ml", "location_id": 1, "active": true}
+    ],
+    "split_parts": []
+  },
+  "warnings": [
+    {"field": "storage_instruction", "code": "storage_instruction_missing", "message": "This bundle ships cold but has no storage instruction."},
+    {"field": "vial_count", "code": "vial_count_not_set", "message": "No vial_count was given, so it will be saved as 1."}
+  ],
+  "validation_hash": "48e463b0eab85cf9a9b87316ac8d21876d2c707d8cde1cb071c429d0292704c3"
+}

@@ -3,7 +3,9 @@ FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MCP_HOST=0.0.0.0 \
-    MCP_PORT=8000
+    MCP_PORT=8000 \
+    APP_HOST=0.0.0.0 \
+    APP_PORT=8100
 
 WORKDIR /app
 COPY requirements.txt .
@@ -12,10 +14,11 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && chown 10001:10001 logs
 
 COPY bundle_mcp ./bundle_mcp
+COPY bundle_app ./bundle_app
 COPY bundles ./bundles
 COPY client ./client
-COPY inventory ./inventory
+COPY portal ./portal
 
 USER 10001:10001
-EXPOSE 8000
+EXPOSE 8000 8100
 CMD ["python", "-m", "bundle_mcp.server"]

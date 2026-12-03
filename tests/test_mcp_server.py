@@ -1,154 +1,403 @@
 import asyncio
+import hashlib
+from types import SimpleNamespace
+from uuid import uuid4
 
+import httpx
 import pytest
-
 from mcp.server.mcpserver.exceptions import ToolError
 
-from bundle_mcp.server import server
+from bundle_mcp.server import bearer_token, create_server
+from fake_portal import OTHER_TOKEN, TOKEN, FakePortal
+from portal.client import PortalAuthError, PortalClient, PortalSettings
+
+SPEC = {
+    "title": "ZZ TEST kit", "category_id": 15, "sell": 100, "cost": 20, "minimum": 70,
+    "components": [{"product_id": 1661, "quantity": 2}, {"product_id": 1127, "quantity": 1}],
+}
 
 
-def test_mcp_tool_discovery_and_structured_results():
+class Harness:
+    """A server wired to the fake portal. `token` is the caller's token, changeable between calls."""
+
+    def __init__(self, transport=None, environment="development"):
+        self.portal = FakePortal()
+        self.token = TOKEN
+        http = httpx.AsyncClient(base_url="https://portal.test", transport=transport or self.portal.transport())
+        client = PortalClient(PortalSettings(base_url="https://portal.test", environment=environment), http=http)
+        self.server = create_server(client, environment, token_for=lambda ctx: self.token)
+
+    async def call(self, name, args=None):
+        return (await self.server.call_tool(name, args or {})).structured_content
+
+    def creates(self):
+        return [r for r in self.portal.requests if r.method == "POST" and r.url.path == "/mcp/bundles"]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_tool_discovery_and_structured_results():
     async def check():
-        tools = await server.list_tools()
+        tools = await Harness().server.list_tools()
         assert {tool.name for tool in tools} == {
-            "resolve_products", "create_bundle_draft", "get_bundle_draft",
+            "get_bundle_options", "resolve_products", "list_products", "create_bundle_draft", "get_bundle_draft",
             "update_bundle_draft", "confirm_bundle",
         }
         assert all(tool.output_schema is not None for tool in tools)
+        # The context argument is injected by the server, never asked of the model.
+        assert all("ctx" not in tool.input_schema.get("properties", {}) for tool in tools)
 
-        result = await server.call_tool("resolve_products", {"products": [
-            {"name": "Large Product C", "quantity": 2},
-            {"name": "Product C", "quantity": 1},
-            {"name": "Product B", "quantity": 2},
-        ]})
-
-        matched, ambiguous, short = result.structured_content["results"]
-        assert matched["status"] == "RESOLVED"
-        assert matched["candidates"][0]["product_id"] == "C-003"
-        assert ambiguous["status"] == "AMBIGUOUS"
-        assert short["status"] == "INSUFFICIENT_STOCK"
-
-    asyncio.run(check())
+    run(check())
 
 
-def test_mcp_updates_draft_and_confirms_only_the_current_version():
+def test_get_bundle_options_names_the_environment():
     async def check():
-        original_items = [{"product_id": "B-002", "quantity": 1}]
-        created = await server.call_tool("create_bundle_draft", {"items": original_items})
-        original = created.structured_content
-        identity = {"draft_id": original["draft_id"]}
-        prior = {**identity, "version": original["version"]}
-        retrieved = await server.call_tool("get_bundle_draft", identity)
-        assert retrieved.structured_content == original
+        result = await Harness(environment="staging").call("get_bundle_options")
+        assert result["environment"] == "staging"
+        assert {"id": 15, "name": "IV Kits"} in result["options"]["categories"]
 
-        with pytest.raises(ToolError, match="bundle requests 2"):
-            await server.call_tool("update_bundle_draft", {**prior, "items": original_items * 2})
-        retrieved = await server.call_tool("get_bundle_draft", identity)
-        assert retrieved.structured_content == original
-
-        replacement = [{"product_id": "A-001", "quantity": 3}]
-        updated = await server.call_tool("update_bundle_draft", {**prior, "items": replacement})
-        draft = updated.structured_content
-        assert draft == {
-            **identity,
-            "version": 2,
-            "items": [{**replacement[0], "name": "Product A"}],
-        }
-        retrieved = await server.call_tool("get_bundle_draft", identity)
-        assert retrieved.structured_content == draft
-
-        with pytest.raises(ToolError, match="version mismatch"):
-            await server.call_tool("update_bundle_draft", {**prior, "items": original_items})
-        with pytest.raises(ToolError, match="version mismatch"):
-            await server.call_tool("confirm_bundle", prior)
-
-        current = {**identity, "version": draft["version"]}
-        confirmed = await server.call_tool("confirm_bundle", current)
-        assert confirmed.structured_content["items"] == draft["items"]
-        with pytest.raises(ToolError, match="already confirmed"):
-            await server.call_tool("update_bundle_draft", {**current, "items": original_items})
-
-    asyncio.run(check())
+    run(check())
 
 
-@pytest.mark.parametrize("products", [[], [{"name": "Product A", "quantity": "2"}]])
-def test_mcp_tool_rejects_invalid_requests(products):
+def test_resolve_products_finds_ambiguous_and_missing_names():
+    async def check():
+        result = await Harness().call("resolve_products", {"products": [
+            {"name": "Alpha - Lipoic Acid 25mg/ml", "quantity": 2},
+            {"name": "Anastrozole", "quantity": 1},
+            {"name": "alcohol swabs (100ct) box", "quantity": 1},
+            {"name": "Retired Thing", "quantity": 1},
+            {"name": "Imaginary", "quantity": 1},
+        ]})
+        exact, ambiguous, case_insensitive, retired, missing = result["results"]
+        assert exact["status"] == "RESOLVED" and exact["candidates"][0]["product_id"] == 1661
+        assert exact["candidates"][0]["cold_ship"] is True and exact["request"]["quantity"] == 2
+        assert ambiguous["status"] == "AMBIGUOUS" and {c["product_id"] for c in ambiguous["candidates"]} == {1153, 608}
+        assert case_insensitive["status"] == "RESOLVED" and case_insensitive["candidates"][0]["product_id"] == 1127
+        assert retired["status"] == "NOT_FOUND" and missing["status"] == "NOT_FOUND"
+
+    run(check())
+
+
+def test_a_single_partial_match_is_resolved():
+    async def check():
+        result = await Harness().call("resolve_products", {"products": [{"name": "Lipoic", "quantity": 1}]})
+        assert result["results"][0]["status"] == "RESOLVED"
+
+    run(check())
+
+
+def test_a_bare_number_is_looked_up_by_product_id():
+    async def check():
+        harness = Harness()
+        result = await harness.call("resolve_products", {"products": [
+            {"name": "1661", "quantity": 2},
+            {"name": "9001", "quantity": 1},
+            {"name": "9002", "quantity": 1},
+            {"name": "9003", "quantity": 1},
+            {"name": "424242", "quantity": 1},
+        ]})
+        by_id, controlled, inactive, kit, unknown = result["results"]
+        assert by_id["status"] == "RESOLVED" and by_id["total_matches"] == 1 and by_id["request"]["quantity"] == 2
+        assert [c["product_id"] for c in by_id["candidates"]] == [1661] and by_id["candidates"][0]["cold_ship"] is True
+        # Eligibility is the portal's call at validation: a controlled product is still shown, with its flag.
+        assert controlled["status"] == "RESOLVED" and controlled["candidates"][0]["controlled"] == 2
+        assert inactive["status"] == "NOT_FOUND" and kit["status"] == "NOT_FOUND" and unknown["status"] == "NOT_FOUND"
+        paths = [r.url.path for r in harness.portal.requests]
+        assert paths.count("/mcp/products") == 0, "an id is not searched as text"
+        assert sorted(paths) == sorted(f"/mcp/products/{i}" for i in (1661, 9001, 9002, 9003, 424242))
+
+    run(check())
+
+
+def test_numbers_that_are_not_product_ids_are_searched_as_names():
+    async def check():
+        harness = Harness()
+        names = ["007", "15 mg", "1.5", "12345678901", "-3"]
+        result = await harness.call("resolve_products", {"products": [{"name": n, "quantity": 1} for n in names]})
+        assert [r["status"] for r in result["results"]] == ["NOT_FOUND"] * 5
+        searches = [r.url.params["q"] for r in harness.portal.requests if r.url.path == "/mcp/products"]
+        assert sorted(searches) == sorted(names)
+        assert not [r for r in harness.portal.requests if r.url.path.startswith("/mcp/products/")]
+
+    run(check())
+
+
+def test_ids_and_names_can_be_mixed_and_keep_their_order():
+    async def check():
+        result = await Harness().call("resolve_products", {"products": [
+            {"name": "1127", "quantity": 1}, {"name": "Anastrozole", "quantity": 1}, {"name": "1661", "quantity": 3},
+        ]})
+        first, second, third = result["results"]
+        assert first["status"] == "RESOLVED" and first["candidates"][0]["product_id"] == 1127
+        assert second["status"] == "AMBIGUOUS"
+        assert third["status"] == "RESOLVED" and third["candidates"][0]["product_id"] == 1661 and third["request"]["quantity"] == 3
+
+    run(check())
+
+
+def test_an_expired_token_on_an_id_lookup_asks_for_a_new_login():
+    async def check():
+        harness = Harness()
+        harness.portal.revoked.add(TOKEN)
+        with pytest.raises(ToolError, match="Log in again"):
+            await harness.call("resolve_products", {"products": [{"name": "1661", "quantity": 1}]})
+
+    run(check())
+
+
+def test_list_products_pages_through_active_products():
+    async def check():
+        h = Harness()
+        first = await h.call("list_products", {"limit": 3})
+        assert first["environment"] == "development"
+        assert first["total"] == 5 and first["offset"] == 0 and first["next_offset"] == 3
+        assert [p["product_id"] for p in first["products"]] == [1661, 1127, 1153]
+        assert first["products"][0]["cold_ship"] is True
+
+        last = await h.call("list_products", {"limit": 3, "offset": 3})
+        assert [p["product_id"] for p in last["products"]] == [608, 9001] and last["next_offset"] is None
+        assert 9002 not in {p["product_id"] for p in first["products"] + last["products"]}  # inactive
+
+        search = h.portal.requests[-1]
+        assert search.url.path == "/mcp/products" and "include_inactive" not in search.url.params
+        assert search.headers["Authorization"] == f"Bearer {TOKEN}"
+
+    run(check())
+
+
+def test_list_products_filters_by_name_and_category():
+    async def check():
+        h = Harness()
+        by_name = await h.call("list_products", {"query": "anastrozole"})
+        assert {p["product_id"] for p in by_name["products"]} == {1153, 608} and by_name["next_offset"] is None
+        by_category = await h.call("list_products", {"category_id": 10})
+        assert [p["product_id"] for p in by_category["products"]] == [1127] and by_category["total"] == 1
+        empty = await h.call("list_products", {"query": "imaginary"})
+        assert empty["products"] == [] and empty["total"] == 0 and empty["next_offset"] is None
+
+    run(check())
+
+
+@pytest.mark.parametrize("args", [{"limit": 0}, {"limit": 51}, {"offset": -1}, {"query": " "}, {"category_id": 0}, {"limit": "5"}])
+def test_list_products_rejects_invalid_arguments(args):
+    async def check():
+        h = Harness()
+        with pytest.raises(ToolError, match="validation error"):
+            await h.call("list_products", args)
+        assert h.portal.requests == []
+
+    run(check())
+
+
+def test_list_products_with_an_expired_token_asks_for_a_new_login():
+    async def check():
+        h = Harness()
+        h.portal.revoked.add(TOKEN)
+        with pytest.raises(ToolError, match="Log in again"):
+            await h.call("list_products")
+
+    run(check())
+
+
+@pytest.mark.parametrize("products", [[], [{"name": "Product A", "quantity": "2"}], [{"name": "x", "quantity": 1}] * 21])
+def test_resolve_rejects_invalid_requests(products):
     async def check():
         with pytest.raises(ToolError, match="validation error"):
-            await server.call_tool("resolve_products", {"products": products})
+            await Harness().call("resolve_products", {"products": products})
 
-    asyncio.run(check())
+    run(check())
 
 
-def test_mcp_creates_draft_from_lookup_ids():
+def test_draft_lifecycle_from_draft_to_created_bundle():
     async def check():
-        lookup = await server.call_tool("resolve_products", {
-            "products": [{"name": "Large Product C", "quantity": 2}],
-        })
-        product_id = lookup.structured_content["results"][0]["candidates"][0]["product_id"]
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        identity = {"draft_id": draft["draft_id"]}
+        assert draft["version"] == 1 and draft["valid"] and draft["status"] == "DRAFT"
+        assert draft["environment"] == "development"
+        assert {w["code"] for w in draft["warnings"]} == {"storage_instruction_missing", "vial_count_not_set"}
+        assert "validation_hash" not in str(draft)  # the hash stays on the server
+        assert "version 1" in draft["next_step"]
+        assert await h.call("get_bundle_draft", identity) == draft
 
-        result = await server.call_tool("create_bundle_draft", {"items": [
-            {"product_id": product_id, "quantity": 2},
-            {"product_id": product_id, "quantity": 3},
-        ]})
+        updated = await h.call("update_bundle_draft", {**identity, "version": 1, "bundle": {**SPEC, "vial_count": 2, "storage_instruction_id": 3}})
+        assert updated["version"] == 2 and updated["warnings"] == [] and updated["bundle"]["vial_count"] == 2
 
-        draft = result.structured_content
-        assert draft["draft_id"]
-        assert draft["version"] == 1
-        assert draft["items"] == [
-            {"product_id": "C-003", "name": "Large Product C", "quantity": 5},
-        ]
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(("items", "error"), [
-    ([], "validation error"),
-    ([{"product_id": "missing", "quantity": 1}], "Unknown product ID"),
-    ([{"product_id": "A-001", "quantity": 0}], "validation error"),
-    ([{"product_id": "B-002", "quantity": 1}] * 2, "bundle requests 2"),
-])
-def test_mcp_rejects_invalid_drafts(items, error):
-    async def check():
-        with pytest.raises(ToolError, match=error):
-            await server.call_tool("create_bundle_draft", {"items": items})
-
-    asyncio.run(check())
-
-
-def test_mcp_confirms_reviewed_version_and_retries_idempotently(monkeypatch):
-    from uuid import uuid4
-
-    from inventory import mock_lookup
-
-    async def check():
-        created = await server.call_tool("create_bundle_draft", {
-            "items": [{"product_id": "B-002", "quantity": 1}],
-        })
-        draft = created.structured_content
-        args = {"draft_id": draft["draft_id"], "version": draft["version"]}
-
-        with pytest.raises(ToolError, match="Draft not found"):
-            await server.call_tool("confirm_bundle", {**args, "draft_id": str(uuid4())})
         with pytest.raises(ToolError, match="version mismatch"):
-            await server.call_tool("confirm_bundle", {**args, "version": 2})
+            await h.call("update_bundle_draft", {**identity, "version": 1, "bundle": SPEC})
+        with pytest.raises(ToolError, match="version mismatch"):
+            await h.call("confirm_bundle", {**identity, "version": 1})
+        assert h.creates() == []  # nothing is written until the current version is confirmed
 
-        catalog = mock_lookup.CATALOG
-        with monkeypatch.context() as patch:
-            patch.setattr(mock_lookup, "CATALOG", tuple(
-                product.model_copy(update={"available_quantity": 0}) for product in catalog
-            ))
-            with pytest.raises(ToolError, match="has 0 available"):
-                await server.call_tool("confirm_bundle", args)
+        created = await h.call("confirm_bundle", {**identity, "version": 2})
+        assert created["status"] == "CREATED" and created["product_id"] == 2000 and created["active"] is False
+        assert created["environment"] == "development" and "inactive" in created["note"]
 
-        confirmed = await server.call_tool("confirm_bundle", args)
-        bundle = confirmed.structured_content
-        assert bundle["status"] == "CONFIRMED"
-        assert bundle["bundle_id"] != draft["draft_id"]
-        assert bundle["draft_id"] == draft["draft_id"]
-        assert bundle["items"] == draft["items"]
+        request = h.creates()[0]
+        body = __import__("json").loads(request.content)
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert request.headers["Idempotency-Key"] == hashlib.sha256(body["validation_hash"].encode()).hexdigest()
+        assert body["title"] == "ZZ TEST kit" and body["category"] == 15 and body["vial_count"] == 2
 
-        repeat = await server.call_tool("confirm_bundle", args)
-        assert repeat.structured_content == bundle
+        repeat = await h.call("confirm_bundle", {**identity, "version": 2})
+        assert repeat["product_id"] == 2000 and repeat["replayed"] is True
+        assert len(h.portal.created) == 1 and len(h.creates()) == 1
+        assert (await h.call("get_bundle_draft", identity))["status"] == "CREATED"
+        with pytest.raises(ToolError, match="already created"):
+            await h.call("update_bundle_draft", {**identity, "version": 2, "bundle": SPEC})
 
-    asyncio.run(check())
+    run(check())
+
+
+def test_an_invalid_draft_shows_errors_and_cannot_be_confirmed():
+    async def check():
+        h = Harness()
+        bad = {**SPEC, "components": [{"product_id": 9001, "quantity": 1}, {"product_id": 1127, "quantity": 1}]}
+        draft = await h.call("create_bundle_draft", {"bundle": bad})
+        assert draft["valid"] is False and draft["summary"] is None
+        assert draft["errors"][0]["code"] == "controlled" and "errors" in draft["next_step"]
+        with pytest.raises(ToolError, match="validation errors"):
+            await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": 1})
+        assert h.creates() == []
+
+        fixed = await h.call("update_bundle_draft", {"draft_id": draft["draft_id"], "version": 1, "bundle": SPEC})
+        assert fixed["valid"] is True and fixed["version"] == 2
+
+    run(check())
+
+
+def test_changed_catalog_after_review_forces_a_new_review():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        args = {"draft_id": draft["draft_id"], "version": 1}
+        h.portal.sell_markup = 5  # the portal now describes the bundle differently
+
+        with pytest.raises(ToolError, match="changed since it was reviewed.*version 2"):
+            await h.call("confirm_bundle", args)
+        assert h.portal.created == []
+        current = await h.call("get_bundle_draft", {"draft_id": draft["draft_id"]})
+        assert current["version"] == 2 and current["summary"]["sell"] == 105
+        with pytest.raises(ToolError, match="version mismatch"):
+            await h.call("confirm_bundle", args)  # the old approval cannot be reused
+
+        created = await h.call("confirm_bundle", {**args, "version": 2})
+        assert created["product_id"] == 2000 and len(h.portal.created) == 1
+
+    run(check())
+
+
+def test_a_product_that_stops_qualifying_after_review_is_reported():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        h.portal.catalog[1127]["active"] = False
+        with pytest.raises(ToolError, match="no longer passes validation.*version 2"):
+            await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": 1})
+        current = await h.call("get_bundle_draft", {"draft_id": draft["draft_id"]})
+        assert current["version"] == 2 and current["valid"] is False and current["errors"]
+        assert h.portal.created == []
+
+    run(check())
+
+
+def test_drafts_belong_to_the_person_who_made_them():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        args = {"draft_id": draft["draft_id"], "version": 1}
+        h.token = OTHER_TOKEN
+        for name, payload in [
+            ("get_bundle_draft", {"draft_id": draft["draft_id"]}),
+            ("update_bundle_draft", {**args, "bundle": SPEC}),
+            ("confirm_bundle", args),
+        ]:
+            with pytest.raises(ToolError, match="Draft not found"):
+                await h.call(name, payload)
+        assert h.creates() == []
+        h.token = TOKEN
+        assert (await h.call("get_bundle_draft", {"draft_id": draft["draft_id"]}))["version"] == 1
+
+    run(check())
+
+
+def test_unknown_draft_id():
+    async def check():
+        with pytest.raises(ToolError, match="Draft not found"):
+            await Harness().call("get_bundle_draft", {"draft_id": str(uuid4())})
+
+    run(check())
+
+
+def test_expired_token_tells_the_user_to_log_in_again_without_echoing_the_token():
+    async def check():
+        h = Harness()
+        h.token = "c3" * 32  # well formed, but the portal does not know it
+        with pytest.raises(ToolError, match="(?i)log in again") as raised:
+            await h.call("create_bundle_draft", {"bundle": SPEC})
+        assert "c3c3" not in str(raised.value) and "development" in str(raised.value)
+
+    run(check())
+
+
+def test_portal_outage_is_a_clear_tool_error():
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    async def check():
+        with pytest.raises(ToolError, match="Could not reach the portal"):
+            await Harness(transport=httpx.MockTransport(down)).call("get_bundle_options")
+
+    run(check())
+
+
+@pytest.mark.parametrize("bundle", [
+    {**SPEC, "components": []}, {**SPEC, "title": " "}, {**SPEC, "category_id": 0}, {**SPEC, "vial_count": 0},
+])
+def test_invalid_shapes_never_reach_the_portal(bundle):
+    async def check():
+        h = Harness()
+        with pytest.raises(ToolError, match="validation error"):
+            await h.call("create_bundle_draft", {"bundle": bundle})
+        assert h.portal.requests == []
+
+    run(check())
+
+
+# -- the token comes from the request header
+
+def test_bearer_token_reads_the_authorization_header():
+    ctx = lambda headers: SimpleNamespace(headers=headers)  # noqa: E731
+    assert bearer_token(ctx({"Authorization": f"Bearer {TOKEN}"})) == TOKEN
+    assert bearer_token(ctx({"authorization": f"bearer  {TOKEN} "})) == TOKEN
+    for headers in ({}, None, {"Authorization": "Basic abc"}, {"Authorization": "Bearer"}, {"X-Token": TOKEN}):
+        with pytest.raises(PortalAuthError):
+            bearer_token(ctx(headers))
+
+
+def mcp_post(client, body, token=TOKEN):
+    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return client.post("/mcp", json=body, headers=headers)
+
+
+def test_token_travels_from_the_http_header_to_the_portal():
+    """Through the real transport: the Authorization header of the MCP request is the token the portal sees."""
+    from starlette.testclient import TestClient
+
+    portal = FakePortal()
+    http = httpx.AsyncClient(base_url="https://portal.test", transport=portal.transport())
+    server = create_server(PortalClient(PortalSettings(base_url="https://portal.test", environment="staging"), http=http), "staging")
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_bundle_options", "arguments": {}}}
+
+    with TestClient(server.streamable_http_app(stateless_http=True, json_response=True), base_url="http://127.0.0.1:8000") as client:
+        ok = mcp_post(client, call, token=OTHER_TOKEN)
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["result"]["structuredContent"]["environment"] == "staging"
+        assert portal.requests[-1].headers["Authorization"] == f"Bearer {OTHER_TOKEN}"
+
+        missing = mcp_post(client, call, token=None).json()["result"]
+        assert missing["isError"] is True and "log in again" in missing["content"][0]["text"].lower()
