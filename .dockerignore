@@ -3,9 +3,11 @@
 !requirements.txt
 !bundle_mcp/
 !bundle_mcp/**/*.py
+!bundle_app/
+!bundle_app/**/*.py
 !bundles/
 !bundles/**/*.py
-!inventory/
-!inventory/**/*.py
+!portal/
+!portal/**/*.py
 !client/
 !client/**/*.py
