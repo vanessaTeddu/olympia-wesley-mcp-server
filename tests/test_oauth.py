@@ -1,0 +1,296 @@
+"""Sign-in through Claude (OAuth): Claude registers, the person signs in on our page, tools act as that person."""
+
+import base64
+import hashlib
+import secrets
+import time
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from bundle_mcp import server as server_module
+from bundle_mcp.server import create_server
+from fake_portal import OTHER_TOKEN, TOKEN, FakePortal
+from portal.client import PortalClient, PortalSettings
+
+BASE = "http://localhost:8000"
+CLAUDE = "https://claude.ai/api/mcp/auth_callback"
+OPTIONS_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_bundle_options", "arguments": {}}}
+
+
+class Flow:
+    """A server in OAuth mode wired to the fake portal, driven the way Claude drives it."""
+
+    def __init__(self, portal=None):
+        self.portal = portal or FakePortal()
+        http = httpx.AsyncClient(base_url="https://portal.test", transport=self.portal.transport())
+        client = PortalClient(PortalSettings(base_url="https://portal.test", environment="development"), http=http)
+        self.server = create_server(client, "development", public_url=BASE)
+        app = self.server.streamable_http_app(stateless_http=True, json_response=True)
+        self.http = TestClient(app, base_url=BASE, follow_redirects=False)
+
+    def __enter__(self):
+        self.http.__enter__()  # starts the server's background tasks
+        return self
+
+    def __exit__(self, *exc):
+        self.http.__exit__(*exc)
+
+    def register(self, redirect_uri=CLAUDE):
+        return self.http.post("/register", json={
+            "redirect_uris": [redirect_uri], "client_name": "Claude", "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code"], "response_types": ["code"],
+        })
+
+    def start(self, client_id):
+        """Steps 1-2: returns the login page URL and the PKCE verifier."""
+        self.verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode()
+        response = self.http.get("/authorize", params={
+            "response_type": "code", "client_id": client_id, "redirect_uri": CLAUDE, "code_challenge": challenge,
+            "code_challenge_method": "S256", "state": "xyz", "resource": f"{BASE}/mcp",
+        })
+        assert response.status_code == 302, response.text
+        return response.headers["location"]
+
+    def sign_in(self, login_url, username="tester", password="pw"):
+        request_id = parse_qs(urlsplit(login_url).query)["request"][0]
+        return self.http.post("/login", data={"request": request_id, "username": username, "password": password})
+
+    def swap(self, client_id, code):
+        return self.http.post("/token", data={
+            "grant_type": "authorization_code", "code": code, "redirect_uri": CLAUDE, "client_id": client_id,
+            "code_verifier": self.verifier, "resource": f"{BASE}/mcp",
+        })
+
+    def connect(self, username="tester", password="pw"):
+        """The whole sign-in. Returns Claude's access token."""
+        client_id = self.register().json()["client_id"]
+        signed_in = self.sign_in(self.start(client_id), username, password)
+        code = parse_qs(urlsplit(signed_in.headers["location"]).query)["code"][0]
+        return self.swap(client_id, code).json()["access_token"]
+
+    def mcp(self, token, body=OPTIONS_CALL):
+        headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return self.http.post("/mcp", json=body, headers=headers)
+
+
+def test_without_signing_in_claude_is_told_where_to_sign_in():
+    with Flow() as flow:
+        refused = flow.mcp(None)
+        assert refused.status_code == 401
+        assert "/.well-known/oauth-protected-resource/mcp" in refused.headers["www-authenticate"]
+        resource = flow.http.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert resource["resource"] == f"{BASE}/mcp"
+        metadata = flow.http.get("/.well-known/oauth-authorization-server").json()
+        assert metadata["registration_endpoint"] == f"{BASE}/register"
+
+
+def test_full_sign_in_then_tools_act_as_that_person():
+    with Flow() as flow:
+        client_id = flow.register().json()["client_id"]
+        login_url = flow.start(client_id)
+        assert login_url.startswith(f"{BASE}/login?request=")
+        page = flow.http.get(login_url)
+        assert page.status_code == 200 and "Claude wants to create product bundles as you" in page.text
+        assert "DEVELOPMENT portal" in page.text and page.headers["x-frame-options"] == "DENY"
+
+        wrong = flow.sign_in(login_url, password="nope")
+        assert wrong.status_code == 401 and "Wrong username or password" in wrong.text
+
+        ok = flow.sign_in(login_url)
+        assert ok.status_code == 302
+        back = urlsplit(ok.headers["location"])
+        assert f"{back.scheme}://{back.netloc}{back.path}" == CLAUDE
+        query = parse_qs(back.query)
+        assert query["state"] == ["xyz"]
+        assert "expired" in flow.sign_in(login_url).text, "a login link works once"
+
+        token = flow.swap(client_id, query["code"][0])
+        assert token.status_code == 200, token.text
+        access = token.json()["access_token"]
+        assert access != TOKEN and TOKEN not in token.text, "Claude never sees the portal token"
+        assert 0 < token.json()["expires_in"] <= 28800 and "refresh_token" not in token.json()
+        assert flow.swap(client_id, query["code"][0]).status_code == 400, "a code works once"
+
+        result = flow.mcp(access)
+        assert result.status_code == 200, result.text
+        assert result.json()["result"]["structuredContent"]["environment"] == "development"
+        assert flow.portal.requests[-1].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_two_people_each_act_as_themselves():
+    with Flow() as flow:
+        mine = flow.connect("tester", "pw")
+        theirs = flow.connect("other", "pw2")
+        draft_call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_bundle_draft", "arguments": {
+            "bundle": {"title": "ZZ TEST kit", "category_id": 15, "components": [{"product_id": 1127, "quantity": 1}]}}}}
+        draft = flow.mcp(mine, draft_call).json()["result"]["structuredContent"]
+        assert flow.portal.requests[-1].headers["Authorization"] == f"Bearer {TOKEN}"
+
+        get_call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "get_bundle_draft", "arguments": {"draft_id": draft["draft_id"]}}}
+        assert flow.mcp(mine, get_call).json()["result"]["structuredContent"]["version"] == 1
+        other = flow.mcp(theirs, get_call).json()["result"]
+        assert other["isError"] is True and "Draft not found" in other["content"][0]["text"]
+
+        flow.mcp(theirs)
+        assert flow.portal.requests[-1].headers["Authorization"] == f"Bearer {OTHER_TOKEN}"
+
+
+def test_made_up_or_revoked_tokens_are_refused():
+    with Flow() as flow:
+        assert flow.mcp("made-up").status_code == 401
+        access = flow.connect()
+        flow.portal.revoked.add(TOKEN)  # the portal ended the session, e.g. logged out elsewhere
+        result = flow.mcp(access).json()["result"]
+        assert result["isError"] is True and "Reconnect the connector" in result["content"][0]["text"]
+
+
+def test_access_ends_when_the_portal_token_expires():
+    with Flow() as flow:
+        access = flow.connect()
+        later = time.time() + 28800 + 1
+        flow.server._auth_server_provider._clock = lambda: later  # 8 hours on
+        assert flow.mcp(access).status_code == 401
+
+
+@pytest.mark.parametrize("uri,allowed", [
+    ("https://evil.example/callback", False),
+    ("https://claude.ai.evil.example/api/mcp/auth_callback", False),
+    ("http://claude.ai/api/mcp/auth_callback", False),
+    ("https://claude.ai/api/mcp/auth_callback", True),
+    ("http://localhost:53123/callback", True),
+    ("http://127.0.0.1:53123/callback", True),
+])
+def test_only_claude_or_local_programs_can_register(uri, allowed):
+    with Flow() as flow:
+        assert (flow.register(uri).status_code == 201) is allowed
+
+
+@pytest.mark.parametrize("redirect_uri,origin", [
+    (CLAUDE, "https://claude.ai"),
+    ("http://localhost:54397/callback", "http://localhost:54397"),  # Claude Code
+])
+def test_the_browser_is_allowed_to_go_back_to_claude_after_signing_in(redirect_uri, origin):
+    """Browsers apply the page's form-action to the redirect after the form is sent, so Claude's origin must be in it,
+    or the browser blocks the return and the person is left on our page with a used link."""
+    with Flow() as flow:
+        client_id = flow.register(redirect_uri).json()["client_id"]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 43).digest()).rstrip(b"=").decode()
+        login_url = flow.http.get("/authorize", params={
+            "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": challenge,
+            "code_challenge_method": "S256", "resource": f"{BASE}/mcp",
+        }).headers["location"]
+        for page in (flow.http.get(login_url), flow.sign_in(login_url, password="nope")):
+            policy = page.headers["content-security-policy"]
+            assert f"form-action 'self' {origin};" in policy and "frame-ancestors 'none'" in policy
+        assert "form-action 'self';" in flow.http.get("/login?request=nonsense").headers["content-security-policy"]
+
+
+def test_unknown_or_expired_login_links_show_no_form():
+    with Flow() as flow:
+        page = flow.http.get("/login?request=nonsense")
+        assert page.status_code == 400 and "<form" not in page.text
+        posted = flow.http.post("/login", data={"request": "nonsense", "username": "tester", "password": "pw"})
+        assert posted.status_code == 400 and flow.portal.logins == []
+
+
+def test_sign_in_attempts_are_limited_before_they_reach_the_portal():
+    with Flow() as flow:
+        login_url = flow.start(flow.register().json()["client_id"])
+        for _ in range(20):
+            assert flow.sign_in(login_url, password="nope").status_code == 401
+        limited = flow.sign_in(login_url)
+        assert limited.status_code == 429 and len(flow.portal.logins) == 20
+
+
+def test_a_locked_account_shows_the_portals_message():
+    with Flow() as flow:
+        locked = flow.sign_in(flow.start(flow.register().json()["client_id"]), username="locked")
+        assert locked.status_code == 400 and "Too many attempts" in locked.text
+
+
+def test_the_password_is_never_logged(caplog):
+    caplog.set_level("DEBUG")
+    with Flow() as flow:
+        flow.sign_in(flow.start(flow.register().json()["client_id"]), password="pw-secret-123")
+        flow.connect()
+    assert flow.portal.logins[0]["password"] == "pw-secret-123"  # it did reach the portal
+    assert "pw-secret-123" not in caplog.text
+
+
+# -- choosing the mode at startup
+
+@pytest.mark.parametrize("env,expected", [
+    ({}, None),
+    ({"MCP_AUTH": "token"}, None),
+    ({"MCP_AUTH": "oauth", "MCP_PUBLIC_URL": "https://bundles.example.com/"}, "https://bundles.example.com"),
+    ({"MCP_AUTH": "oauth", "MCP_PUBLIC_URL": "http://localhost:8010"}, "http://localhost:8010"),
+])
+def test_public_url_from_the_environment(monkeypatch, env, expected):
+    for name in ("MCP_AUTH", "MCP_PUBLIC_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert server_module._public_url() == expected
+
+
+@pytest.mark.parametrize("env", [
+    {"MCP_AUTH": "oauth"},
+    {"MCP_AUTH": "oauth", "MCP_PUBLIC_URL": "http://bundles.example.com"},
+    {"MCP_AUTH": "oauth", "MCP_PUBLIC_URL": "https://bundles.example.com/mcp"},
+    {"MCP_AUTH": "sometimes"},
+])
+def test_bad_sign_in_settings_stop_the_server(monkeypatch, env):
+    for name in ("MCP_AUTH", "MCP_PUBLIC_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit):
+        server_module._public_url()
+
+
+# -- hostnames the server accepts
+
+def test_gateway_hosts_are_accepted_with_and_without_a_port(monkeypatch):
+    from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
+
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "gateway.example.com, other.example.com:8443")
+    hosts, origins = server_module._extra_hosts("https://bundles.example.com")
+    check = TransportSecurityMiddleware(TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=origins))
+    # Over HTTPS on 443 the Host header has no port: this is how claude.ai and browsers reach the server.
+    for host in ("bundles.example.com", "gateway.example.com", "gateway.example.com:8443", "other.example.com:8443"):
+        assert check._validate_host(host), host
+    for host in ("evil.example.com", "bundles.example.com.evil.example", "other.example.com"):
+        assert not check._validate_host(host), host
+    assert check._validate_origin("https://bundles.example.com")
+
+
+# -- the login page: template, stylesheet and escaping
+
+def test_the_login_page_loads_its_stylesheet_from_this_server_only():
+    with Flow() as flow:
+        page = flow.http.get(flow.start(flow.register().json()["client_id"]))
+        assert '<link rel="stylesheet" href="/login.css">' in page.text
+        policy = page.headers["content-security-policy"]
+        assert "style-src 'self';" in policy and "unsafe-inline" not in policy and "script-src" not in policy
+        css = flow.http.get("/login.css")
+        assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+        assert ".alert" in css.text
+
+
+def test_text_from_outside_is_escaped_on_the_login_page():
+    """A client chooses its own name when it registers, so the page must never treat it as HTML."""
+    with Flow() as flow:
+        registered = flow.http.post("/register", json={
+            "redirect_uris": [CLAUDE], "client_name": '<script>alert("x")</script>', "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code"], "response_types": ["code"],
+        })
+        page = flow.http.get(flow.start(registered.json()["client_id"]))
+        assert "<script>" not in page.text
+        assert "&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; wants to create product bundles as you." in page.text

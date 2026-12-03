@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · {{ environment | upper }} portal</title>
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <main class="card">
+    <h1>Sign in to the portal</h1>
+    <p class="env env-{{ environment }}">{{ environment | upper }} portal</p>
+
+    {% if message %}
+      <p class="alert" role="alert">{{ message }}</p>
+    {% endif %}
+
+    {% if asking %}
+      <p class="asking">{{ asking }} wants to create product bundles as you.</p>
+      {# Keep the method, the action and the field names "request", "username" and "password": the server reads them. #}
+      <form method="post" action="/login">
+        <input type="hidden" name="request" value="{{ request_id }}">
+        <label>Username
+          <input name="username" autocomplete="username" required autofocus>
+        </label>
+        <label>Password
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">Sign in</button>
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>

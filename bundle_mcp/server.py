@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -19,6 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, StringConstraints
 
+from bundle_mcp.oauth import PortalOAuthProvider, add_login_page
 from bundles.draft import BundleDraft, BundleSpec, ConfirmedBundle
 from bundles.lookup import Candidate, LookupResult, lookup_products, to_candidate
 from bundles.service import BundleService
@@ -84,9 +86,31 @@ class ProductList(BaseModel):
     next_offset: int | None = Field(description="Pass this as offset to get the next page. None on the last page.")
 
 
-def create_server(portal: PortalClient, environment: str, token_for: TokenProvider = bearer_token) -> MCPServer:
-    """Build the server for one portal environment. Every tool acts as the person whose token the request carries."""
+def create_server(
+    portal: PortalClient, environment: str, token_for: TokenProvider = bearer_token, public_url: str | None = None
+) -> MCPServer:
+    """Build the server for one portal environment. Every tool acts as the person whose token the request carries.
+
+    Without public_url, each request carries a portal token in `Authorization: Bearer <token>`. With public_url
+    (the address people's browsers reach this server at), people sign in through Claude with OAuth instead,
+    and the server keeps their portal token.
+    """
     service = BundleService(portal, environment)
+    oauth: dict[str, Any] = {}
+    provider: PortalOAuthProvider | None = None
+    if public_url is not None:
+        public_url = public_url.rstrip("/")
+        provider = PortalOAuthProvider(portal, public_url)
+        token_for = provider.portal_token_for_request
+        oauth = {
+            "auth_server_provider": provider,
+            "auth": AuthSettings(
+                issuer_url=public_url,
+                resource_server_url=f"{public_url}/mcp",
+                client_registration_options=ClientRegistrationOptions(enabled=True),
+                validate_token_resource=True,
+            ),
+        }
     server = MCPServer(
         f"Product Bundle Builder ({environment})",
         instructions=(
@@ -97,11 +121,15 @@ def create_server(portal: PortalClient, environment: str, token_for: TokenProvid
             "explicitly approves that draft version."
         ),
         middleware=[log_mcp_message],
+        **oauth,
     )
+    if provider is not None:
+        add_login_page(server, provider, environment)
+    log_in_again = "Reconnect the connector to sign in again." if provider else "Log in again to get a new token."
 
     def failure(error: Exception) -> ToolError:
         if isinstance(error, PortalAuthError):
-            return ToolError(f"Your {environment} portal session is missing, invalid or expired. Log in again to get a new token.")
+            return ToolError(f"Your {environment} portal session is missing, invalid or expired. {log_in_again}")
         return ToolError(str(error))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -212,10 +240,39 @@ def create_server(portal: PortalClient, environment: str, token_for: TokenProvid
     return server
 
 
-def _extra_hosts() -> tuple[list[str], list[str]]:
-    """Gateway hostnames to accept besides loopback, from MCP_ALLOWED_HOSTS (comma separated, without a scheme)."""
+def _extra_hosts(public_url: str | None = None) -> tuple[list[str], list[str]]:
+    """Hostnames to accept besides loopback: MCP_ALLOWED_HOSTS (comma separated, without a scheme) and, in OAuth
+    mode, the public URL's host. A host without a port is accepted as sent on the default port (no port in the Host
+    header, as over HTTPS on 443) and on any port."""
     hosts = [host.strip() for host in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if host.strip()]
-    return [f"{host}:*" if ":" not in host else host for host in hosts], [f"https://{host}" for host in hosts]
+    if public_url:
+        hosts.append(urlsplit(public_url).netloc)
+    allowed_hosts: list[str] = []
+    allowed_origins: list[str] = []
+    for host in dict.fromkeys(hosts):  # without duplicates, in order
+        if ":" in host:
+            allowed_hosts.append(host)
+            allowed_origins.append(f"https://{host}")
+        else:
+            allowed_hosts += [host, f"{host}:*"]
+            allowed_origins += [f"https://{host}", f"https://{host}:*"]
+    return allowed_hosts, allowed_origins
+
+
+def _public_url() -> str | None:
+    """With MCP_AUTH=oauth, the address people's browsers reach this server at (MCP_PUBLIC_URL). None with MCP_AUTH=token."""
+    mode = os.environ.get("MCP_AUTH", "token").strip().lower()
+    if mode == "token":
+        return None
+    if mode != "oauth":
+        raise SystemExit("MCP_AUTH must be 'token' or 'oauth'.")
+    url = os.environ.get("MCP_PUBLIC_URL", "").strip().rstrip("/")
+    parts = urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1")
+    if not parts.hostname or parts.path or parts.query or (parts.scheme != "https" and not (local and parts.scheme == "http")):
+        raise SystemExit("With MCP_AUTH=oauth, set MCP_PUBLIC_URL to the server's https:// address, without a path "
+                         "(http:// only for localhost), for example https://bundles.example.com.")
+    return url
 
 
 def main() -> None:
@@ -230,8 +287,10 @@ def main() -> None:
         "Portal environment: %s (%s)", settings.environment, urlsplit(settings.base_url).netloc
     )
 
-    server = create_server(PortalClient(settings), settings.environment)
-    extra_hosts, extra_origins = _extra_hosts()
+    public_url = _public_url()
+    logging.getLogger(__name__).info("Sign-in: %s", f"OAuth at {public_url}" if public_url else "portal token in the request header")
+    server = create_server(PortalClient(settings), settings.environment, public_url=public_url)
+    extra_hosts, extra_origins = _extra_hosts(public_url)
     server.run(
         transport="streamable-http",
         host=os.environ.get("MCP_HOST", "127.0.0.1"),
