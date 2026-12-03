@@ -11,7 +11,7 @@ One server process talks to one portal. Run one container per environment (devel
 | `PORTAL_ENV` | `development`, `staging` or `production`. Shown in every draft and result. |
 | `PORTAL_BASE_URL` | The portal address, for example `https://portal.example.com`. Plain `http://` is accepted only for localhost. |
 
-Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=/path/ca.pem`, `PORTAL_TIMEOUT_SECONDS` (default 20), `MCP_ALLOWED_HOSTS` (gateway hostnames the server accepts besides loopback, comma separated).
+Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=/path/ca.pem`, `PORTAL_TIMEOUT_SECONDS` (default 20), `MCP_ALLOWED_HOSTS` (gateway hostnames the server accepts besides loopback, comma separated), `MCP_AUTH` and `MCP_PUBLIC_URL` (sign-in mode, see Authentication).
 
 ## Tools
 
@@ -29,7 +29,19 @@ Drafts live in the server process (lost on restart) and belong to the person who
 
 ## Authentication
 
-Each person logs in to the portal themselves (`POST /mcp/auth/login`) and gives their MCP client the token it returns, sent as `Authorization: Bearer <token>` on every MCP request. The server forwards that token to the portal and stores no passwords or shared secrets. Tokens last 8 hours and are specific to one portal. Never send a password through a chat tool. When a token expires, tool calls say to log in again.
+The server has two sign-in modes, chosen with `MCP_AUTH`. Either way every tool acts as the person who signed in, and passwords never go through the chat.
+
+**`MCP_AUTH=token` (default).** Each person logs in to the portal themselves (`POST /mcp/auth/login`) and gives their MCP client the token it returns, sent as `Authorization: Bearer <token>` on every MCP request. The server forwards that token to the portal and stores no passwords or shared secrets. Tokens last 8 hours and are specific to one portal. When a token expires, tool calls say to log in again.
+
+**`MCP_AUTH=oauth`, for Claude connectors.** People click Connect in Claude and sign in on this server's own login page (`/login`) with their portal username and password. The server exchanges them for a portal token with `POST /mcp/auth/login`, keeps that token, and gives Claude a different random access token that points to it. Set `MCP_PUBLIC_URL` to the address people's browsers reach the server at, without a path: `https://` in general, `http://` only for localhost. The OAuth endpoints are `/register` (dynamic client registration), `/authorize` and `/token`; Claude finds them through `/.well-known/oauth-protected-resource/mcp`.
+
+- Only Claude's own callback (`https://claude.ai/api/mcp/auth_callback`) and programs on the person's own computer (`http://localhost`, for Claude Code) can register, so the login page cannot be used to phish for another site.
+- Access lasts as long as the portal token (about 8 hours). There are no refresh tokens, because the portal cannot renew a token without the password; Claude asks the person to sign in again.
+- Sign-in attempts are limited to 20 per 10 minutes per address before they reach the portal. Login links last 10 minutes and work once; codes last 5 minutes and work once.
+- Sign-ins live in the process's memory: run one process, and expect everyone to sign in again after a restart.
+- In Claude, add the connector with its URL ending in `/mcp` and choose automatic registration. claude.ai connects from Anthropic's servers, so the server must be reachable from the internet over HTTPS on port 443. The host of `MCP_PUBLIC_URL` is accepted automatically; list any other gateway hostnames in `MCP_ALLOWED_HOSTS`.
+
+To try OAuth on your own machine with Claude Code, run the container with `-e MCP_AUTH=oauth -e MCP_PUBLIC_URL=http://localhost:8010 -p 127.0.0.1:8010:8000`, add the server without a header (`claude mcp add --transport http bundles-dev-oauth http://localhost:8010/mcp`), then choose Authenticate in `/mcp`. Use `localhost` throughout, not `127.0.0.1`.
 
 ## Set up your environment
 

@@ -11,3 +11,6 @@
 !portal/**/*.py
 !client/
 !client/**/*.py
+!bundle_mcp/**/*.py
+!bundle_mcp/templates/*.html
+!bundle_mcp/static/*.css

@@ -1,0 +1,38 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  padding: 4rem 1rem;
+  color: #1a1a1a;
+  background: #fff;
+}
+
+.card {
+  max-width: 24rem;
+  margin: 0 auto;
+}
+
+label {
+  display: block;
+  margin: 1rem 0;
+}
+
+input {
+  display: block;
+  width: 100%;
+  padding: .5rem;
+  margin-top: .25rem;
+  box-sizing: border-box;
+}
+
+button {
+  padding: .6rem 1.2rem;
+}
+
+.alert {
+  color: #a00;
+}
+
+.env {
+  color: #555;
+  font-size: .9rem;
+}
