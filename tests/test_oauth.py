@@ -166,8 +166,21 @@ def test_access_ends_when_the_portal_token_expires():
     ("https://claude.ai/api/mcp/auth_callback", True),
     ("http://localhost:53123/callback", True),
     ("http://127.0.0.1:53123/callback", True),
+    # ChatGPT: its per-connector callback and its fixed one
+    ("https://chatgpt.com/connector/oauth/AbC_12-x", True),
+    ("https://chatgpt.com/connector_platform_oauth_redirect", True),
+    # look-alikes that must still be refused
+    ("https://chatgpt.com.evil.example/connector/oauth/abc", False),
+    ("https://evil.example/chatgpt.com/connector/oauth/abc", False),
+    ("http://chatgpt.com/connector/oauth/abc", False),
+    ("https://chatgpt.com/connector/oauth/", False),
+    ("https://chatgpt.com/connector/oauth/abc/../../evil", False),
+    ("https://chatgpt.com/connector/oauth/abc?next=https://evil.example", False),
+    ("https://chatgpt.com/connector/oauth/abc#x", False),
+    ("https://chatgpt.com/somewhere/else", False),
+    ("https://chatgpt.com/connector_platform_oauth_redirect/extra", False),
 ])
-def test_only_claude_or_local_programs_can_register(uri, allowed):
+def test_only_claude_chatgpt_or_local_programs_can_register(uri, allowed):
     with Flow() as flow:
         assert (flow.register(uri).status_code == 201) is allowed
 
@@ -175,6 +188,7 @@ def test_only_claude_or_local_programs_can_register(uri, allowed):
 @pytest.mark.parametrize("redirect_uri,origin", [
     (CLAUDE, "https://claude.ai"),
     ("http://localhost:54397/callback", "http://localhost:54397"),  # Claude Code
+    ("https://chatgpt.com/connector/oauth/abc123", "https://chatgpt.com"),  # ChatGPT
 ])
 def test_the_browser_is_allowed_to_go_back_to_claude_after_signing_in(redirect_uri, origin):
     """Browsers apply the page's form-action to the redirect after the form is sent, so Claude's origin must be in it,
