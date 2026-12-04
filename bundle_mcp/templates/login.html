@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in · {{ environment | upper }} portal</title>
-  <link rel="stylesheet" href="/login.css">
-  {% if asking %}<script src="/login.js" defer></script>{% endif %}
+  <link rel="stylesheet" href="{{ assets.css }}">
+  {% if asking %}<script src="{{ assets.js }}" defer></script>{% endif %}
 </head>
 <body>
   <main class="card">
     <header class="card-header">
       <div class="brand-row">
-        <img class="logo" src="/login-logo.png" alt="Olympia and Wesley" width="132" height="33">
+        <img class="logo" src="{{ assets.logo }}" alt="Olympia and Wesley" width="132" height="33">
         <p class="env env-{{ environment }}">{{ environment | capitalize }} portal</p>
       </div>
       <h1>Sign in to the portal</h1>

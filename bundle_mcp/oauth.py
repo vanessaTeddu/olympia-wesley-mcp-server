@@ -14,6 +14,7 @@ The portal cannot renew a token without the password, so there are no refresh to
 process and expect everyone to sign in again after a restart.
 """
 
+import hashlib
 import re
 import secrets
 import time
@@ -243,6 +244,21 @@ _LOGIN_JS = (_HERE / "static" / "login.js").read_text(encoding="utf-8")
 _LOGIN_LOGO = (_HERE / "static" / "icons" / "logo.png").read_bytes()
 
 
+def _fingerprint(content: str | bytes) -> str:
+    """A short hash of a file's contents. Cloudflare and browsers keep a copy of each file per URL, so putting this in
+    the URL (?v=...) gives a changed file a new URL and they fetch it fresh after a deploy instead of serving the old one."""
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+# The URLs the login page links to, worked out once at startup from the files this image contains.
+ASSET_URLS = {
+    "css": f"/login.css?v={_fingerprint(_LOGIN_CSS)}",
+    "js": f"/login.js?v={_fingerprint(_LOGIN_JS)}",
+    "logo": f"/login-logo.png?v={_fingerprint(_LOGIN_LOGO)}",
+}
+
+
 def _security_headers(form_action: str) -> dict[str, str]:
     """Headers for every login page.
 
@@ -265,7 +281,7 @@ def _page(
     without it, only the message."""
     asking, return_origin = pending if pending else (None, None)
     body = _templates.get_template("login.html").render(
-        environment=environment, request_id=request_id, asking=asking, message=message
+        environment=environment, request_id=request_id, asking=asking, message=message, assets=ASSET_URLS
     )
     form_action = f"'self' {return_origin}" if return_origin else "'self'"
     return HTMLResponse(body, status_code=status, headers=_security_headers(form_action))

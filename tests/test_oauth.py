@@ -10,6 +10,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from bundle_mcp import oauth as oauth_module
 from bundle_mcp import server as server_module
 from bundle_mcp.server import create_server
 from fake_portal import OTHER_TOKEN, TOKEN, FakePortal
@@ -290,16 +291,34 @@ def test_gateway_hosts_are_accepted_with_and_without_a_port(monkeypatch):
 def test_the_login_page_loads_its_stylesheet_and_script_from_this_server_only():
     with Flow() as flow:
         page = flow.http.get(flow.start(flow.register().json()["client_id"]))
-        assert '<link rel="stylesheet" href="/login.css">' in page.text
+        assert '<link rel="stylesheet" href="/login.css?v=' in page.text
         policy = page.headers["content-security-policy"]
         assert "style-src 'self';" in policy and "script-src 'self';" in policy and "unsafe-inline" not in policy
         css = flow.http.get("/login.css")
         assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
         assert ".alert" in css.text
-        assert '<script src="/login.js" defer></script>' in page.text
+        assert '<script src="/login.js?v=' in page.text
         assert 'type="button" aria-controls="portal-password"' in page.text
         script = flow.http.get("/login.js")
         assert script.status_code == 200 and script.headers["content-type"].startswith("text/javascript")
+
+
+def test_the_login_page_links_to_its_files_by_content_version():
+    """Cache busting: each link carries a hash of the file's contents, so after a deploy that changes a file,
+    Cloudflare and browsers see a new URL and fetch the new file instead of reusing an old copy."""
+    with Flow() as flow:
+        page = flow.http.get(flow.start(flow.register().json()["client_id"]))
+        for name, content in (("css", oauth_module._LOGIN_CSS), ("js", oauth_module._LOGIN_JS), ("logo", oauth_module._LOGIN_LOGO)):
+            url = oauth_module.ASSET_URLS[name]
+            assert url.endswith(f"?v={oauth_module._fingerprint(content)}")
+            assert f'"{url}"' in page.text, f"the page does not link to {url}"
+            served = flow.http.get(url)
+            assert served.status_code == 200 and served.content == (content.encode() if isinstance(content, str) else content)
+
+
+def test_a_changed_file_gets_a_new_version():
+    assert oauth_module._fingerprint("a { color: red }") != oauth_module._fingerprint("a { color: blue }")
+    assert oauth_module._fingerprint("same") == oauth_module._fingerprint(b"same")
 
 
 def test_text_from_outside_is_escaped_on_the_login_page():
