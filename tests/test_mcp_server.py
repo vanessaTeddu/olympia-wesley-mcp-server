@@ -42,8 +42,8 @@ def test_tool_discovery_and_structured_results():
     async def check():
         tools = await Harness().server.list_tools()
         assert {tool.name for tool in tools} == {
-            "get_bundle_options", "resolve_products", "list_products", "create_bundle_draft", "get_bundle_draft",
-            "update_bundle_draft", "confirm_bundle",
+            "get_bundle_options", "resolve_products", "list_products", "list_bundles", "get_bundle",
+            "create_bundle_draft", "get_bundle_draft", "update_bundle_draft", "confirm_bundle",
         }
         assert all(tool.output_schema is not None for tool in tools)
         # The context argument is injected by the server, never asked of the model.
@@ -197,6 +197,147 @@ def test_list_products_with_an_expired_token_asks_for_a_new_login():
         h.portal.revoked.add(TOKEN)
         with pytest.raises(ToolError, match="Log in again"):
             await h.call("list_products")
+
+    run(check())
+
+
+def _bundle_harness():
+    """A portal holding five bundles (higher ids are newer)."""
+    h = Harness()
+    h.portal.existing_bundles = [
+        {"product_id": 3000 + n, "name": f"{name} kit", "active": active, "component_count": 2, "created_at": "2026-11-01 09:30:00"}
+        for n, (name, active) in enumerate(
+            [("Recovery", True), ("Wellness", True), ("Wellness plus", False), ("IV", False), ("Travel", False)]
+        )
+    ]
+    return h
+
+
+def test_list_bundles_pages_newest_first():
+    async def check():
+        h = _bundle_harness()
+        first = await h.call("list_bundles", {"limit": 2})
+        assert first["environment"] == "development" and first["total"] == 5
+        assert [b["product_id"] for b in first["bundles"]] == [3004, 3003] and first["next_offset"] == 2
+        last = await h.call("list_bundles", {"limit": 2, "offset": 4})
+        assert [b["product_id"] for b in last["bundles"]] == [3000] and last["next_offset"] is None
+        sent = h.portal.requests[-1]
+        assert sent.headers["Authorization"] == f"Bearer {TOKEN}" and "created_from" not in sent.url.params
+
+    run(check())
+
+
+def test_list_bundles_by_name_and_status():
+    async def check():
+        h = _bundle_harness()
+        wellness = await h.call("list_bundles", {"query": "wellness"})
+        assert [b["product_id"] for b in wellness["bundles"]] == [3002, 3001]
+        inactive = await h.call("list_bundles", {"query": "wellness", "status": "inactive"})
+        assert [b["product_id"] for b in inactive["bundles"]] == [3002] and inactive["total"] == 1
+        active = await h.call("list_bundles", {"status": "active"})
+        assert [b["product_id"] for b in active["bundles"]] == [3001, 3000]
+
+    run(check())
+
+
+def test_list_bundles_works_with_a_portal_that_sends_no_dates():
+    async def check():
+        h = _bundle_harness()
+        h.portal.bundle_dates = False
+        everything = await h.call("list_bundles")
+        assert everything["total"] == 5 and everything["bundles"][0]["created_at"] is None
+
+    run(check())
+
+
+def test_list_bundles_includes_bundles_confirmed_here():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": draft["version"]})
+        listed = await h.call("list_bundles", {"status": "inactive"})
+        assert listed["total"] == 1 and listed["bundles"][0]["name"] == "ZZ TEST kit"
+
+    run(check())
+
+
+@pytest.mark.parametrize("args", [
+    {"limit": 0}, {"limit": 51}, {"offset": -1}, {"query": " "}, {"status": "pending"}, {"limit": "5"},
+])
+def test_list_bundles_rejects_invalid_arguments(args):
+    async def check():
+        h = Harness()
+        with pytest.raises(ToolError, match="validation error"):
+            await h.call("list_bundles", args)
+        assert h.portal.requests == []
+
+    run(check())
+
+
+def test_list_bundles_with_an_expired_token_asks_for_a_new_login():
+    async def check():
+        h = Harness()
+        h.portal.revoked.add(TOKEN)
+        with pytest.raises(ToolError, match="Log in again"):
+            await h.call("list_bundles")
+
+    run(check())
+
+
+def test_get_bundle_finds_a_confirmed_bundle_by_name_then_id():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        confirmed = await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": draft["version"]})
+        found = await h.call("list_bundles", {"query": "zz test"})
+        product_id = found["bundles"][0]["product_id"]
+        assert product_id == confirmed["product_id"]
+
+        details = await h.call("get_bundle", {"product_id": product_id})
+        assert details["environment"] == "development"
+        bundle = details["bundle"]
+        assert bundle["product_id"] == product_id and bundle["name"] == "ZZ TEST kit" and bundle["active"] is False
+        assert {(c["product_id"], c["quantity"]) for c in bundle["components"]} == {(1661, 2), (1127, 1)}
+        assert bundle["is_bundle"] is True  # fields the tool does not name are passed through
+        assert h.portal.requests[-1].url.path == f"/mcp/bundles/{product_id}"
+
+    run(check())
+
+
+def test_get_bundle_reports_an_unknown_id():
+    async def check():
+        with pytest.raises(ToolError, match="Bundle not found"):
+            await Harness().call("get_bundle", {"product_id": 99999})
+
+    run(check())
+
+
+@pytest.mark.parametrize("args", [{}, {"product_id": 0}, {"product_id": "2000"}, {"product_id": True}])
+def test_get_bundle_rejects_invalid_ids(args):
+    async def check():
+        h = Harness()
+        with pytest.raises(ToolError, match="validation error"):
+            await h.call("get_bundle", args)
+        assert h.portal.requests == []
+
+    run(check())
+
+
+def test_get_bundle_refuses_an_answer_that_is_not_a_bundle():
+    async def check():
+        h = Harness(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"status": True})))
+        with pytest.raises(ToolError, match="did not answer with a bundle"):
+            await h.call("get_bundle", {"product_id": 5})
+
+    run(check())
+
+
+def test_get_bundle_with_an_expired_token_asks_for_a_new_login():
+    async def check():
+        h = Harness()
+        h.portal.revoked.add(TOKEN)
+        with pytest.raises(ToolError, match="Log in again"):
+            await h.call("get_bundle", {"product_id": 2000})
 
     run(check())
 

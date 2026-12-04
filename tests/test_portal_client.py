@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -257,6 +258,25 @@ def test_list_bundles_passes_status_and_search():
     page = run(client.list_bundles(TOKEN, q="zz", status="inactive"))
     assert dict(seen[0].url.params)["status"] == "inactive" and seen[0].url.params["q"] == "zz"
     assert page.items[0].component_count == 2
+
+
+def test_list_bundles_sends_created_dates_and_reads_created_at():
+    # Ready for when the portal supports date filters; the MCP tool does not offer them yet.
+    client, seen = make_client(lambda request: json_response(200, {"items": [{
+        "product_id": 1929, "name": "n", "active": False, "created_at": "2026-11-15 16:20:00"}], "total": 1, "limit": 25, "offset": 0}))
+    page = run(client.list_bundles(TOKEN, created_from=date(2026, 11, 1), created_to=date(2026, 11, 30)))
+    assert seen[0].url.params["created_from"] == "2026-11-01" and seen[0].url.params["created_to"] == "2026-11-30"
+    assert page.items[0].created_at.date() == date(2026, 11, 15)
+
+
+@pytest.mark.parametrize("item", [
+    {"product_id": 1, "name": "n", "active": False},  # a portal that ignored the filter and sends no dates
+    {"product_id": 1, "name": "n", "active": False, "created_at": "2026-10-31 23:59:59"},  # outside the range
+])
+def test_list_bundles_refuses_results_outside_the_requested_dates(item):
+    client, _ = make_client(lambda request: json_response(200, {"items": [item], "total": 1, "limit": 25, "offset": 0}))
+    with pytest.raises(PortalUnavailable, match="did not filter bundles by created date"):
+        run(client.list_bundles(TOKEN, created_from=date(2026, 11, 1)))
 
 
 def test_login_returns_a_token_and_needs_no_bearer_header():

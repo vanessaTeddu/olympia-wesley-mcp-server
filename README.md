@@ -20,12 +20,31 @@ Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=
 | `get_bundle_options` | Lists categories, locations, units and storage instructions with their ids. |
 | `resolve_products` | Finds active catalog products by name, or by product id when the name is just a number (looked up directly, never searched as text). Statuses: `RESOLVED`, `AMBIGUOUS`, `NOT_FOUND`. Ids need a portal that has `GET /mcp/products/{id}`. |
 | `list_products` | Browses active catalog products a page at a time (up to 50, with `next_offset` for the next page), optionally narrowed by part of a name, a category id or a location id. Being listed does not guarantee the portal accepts a product as a component; that is decided when the draft is validated. |
+| `list_bundles` | Lists bundles that already exist in the portal, newest first, a page at a time (up to 50, with `next_offset` for the next page), optionally narrowed by part of a name and by status (`all`, `active`, `inactive`). Asked for all bundles, the client pages through to the end. |
+| `get_bundle` | Shows one existing bundle by its product id (from `list_bundles` or `confirm_bundle`): components with quantities, price, cost, category, location and status. Uses `GET /mcp/bundles/{id}`. |
 | `create_bundle_draft` | Validates a bundle with the portal and keeps it as a draft. Nothing is saved yet. |
 | `get_bundle_draft` | Returns one of your drafts with its version, summary, warnings and errors. |
 | `update_bundle_draft` | Replaces the whole bundle in a draft (current version required) and validates again. |
 | `confirm_bundle` | Creates the approved version in the portal. Only after the user approves that version. |
 
 Drafts live in the server process (lost on restart) and belong to the person whose token created them. The portal's validation hash stays on the server: `confirm_bundle` sends the hash stored with the approved version. If the bundle or catalog changed since review, nothing is created, the draft moves to a new version, and the user must approve that version. Creating is idempotent: confirming the same version again returns the same bundle.
+
+### Server instructions
+
+Besides each tool's description, the server sends the model one set of instructions when it connects (`bundle_mcp/instructions.py`): which portal it is working on (production is called out as real), the order of the bundle workflow, that `confirm_bundle` needs explicit approval of the exact version shown, not to guess ids or prices, to confirm the portal when several bundle servers are connected, and how to handle sign-in and other errors. They stay under 2,000 characters because some clients cut longer text. `tests/test_instructions.py` fails if a tool is added, renamed or removed without updating them. The instructions guide the model; the code and the portal still enforce every rule.
+
+### Prompts and resources
+
+Tools are chosen by the model. The server also offers two things a person chooses:
+
+| Kind | Name | What it gives | Portal call |
+| --- | --- | --- | --- |
+| Prompt | `new_bundle` (optional: `title`, `products`, `category`, `sell`, `cost`, `minimum`, `dispense_size`, `concentration`, `vial_count`, `storage_instruction`) | A complete request covering every field a draft takes: what the person gave, what is missing, the defaults, and "do not create it until I approve the exact draft version". A test fails if a bundle field is added without adding it here. | None |
+| Prompt | `review_inactive_bundles` (optional `name_contains`) | A request to list every inactive bundle, newest first, without changing anything. | None |
+| Resource | `bundles://guide` | How bundles work: lifecycle, required fields and their defaults, what the portal checks. | None |
+| Resource | `bundles://bundle/{product_id}` | One existing bundle as JSON, read as the signed-in person. | `GET /mcp/bundles/{id}` |
+
+In Claude Code, prompts appear as `/` commands (for example `/mcp__bundles-dev__new_bundle`) and resources as `@` mentions. Other clients show them in their own menus, and some do not show them at all; every task still works through the tools. Prompts only fill in the chat, so the tools' checks and the approval rule still apply. The bundle resource uses a `{product_id}` template because only templates receive the request context that identifies the signed-in person.
 
 ## Authentication
 
@@ -95,9 +114,31 @@ python -m pytest -q tests
 
 The tests use an in-memory stand-in for the portal (`tests/fake_portal.py`) and need no network or credentials. They cover the portal client, the draft workflow, ownership of drafts, changed-catalog handling, and that the `Authorization` header reaches the portal through the real HTTP transport.
 
+## Deploy
+
+Each environment's settings live in `deploy/`, one file per environment, and `deploy/compose.yaml` describes the container. To build and start (or update) one environment:
+
+```bash
+./deploy/up.sh staging
+```
+
+The script builds the image from this checkout, replaces the container `bundles-<env>`, waits until it accepts connections, and prints the two startup lines to check: the portal environment and the sign-in address.
+
+| Settings file | Portal | Public address | Local port |
+| --- | --- | --- | --- |
+| `deploy/development.env` | `vt.olympia-development.com` | `https://mcp-server-dev.olympia-wesley.ai` | 8012 |
+| `deploy/staging.env` | `qa.olympia-development.com` | `https://mcp-server-staging.olympia-wesley.ai` | 8013 |
+| `deploy/production.env` | `olympiapharmacy.drscriptportal.com` | `https://mcp-server.olympia-wesley.ai` (run only on the company server) | 8014 |
+
+- The settings files hold addresses only. Never put passwords or tokens in them.
+- The port is published on `127.0.0.1` only. Point the environment's Cloudflare tunnel route at `http://localhost:<port>` on the same machine.
+- Containers restart on their own after a crash or reboot (`unless-stopped`). A restart or redeploy signs everyone out, because sign-ins live in memory.
+- The MCP traffic log is kept in the volume `bundles-<env>_logs` across redeploys.
+- Useful commands: `docker logs -f bundles-<env>`, and `docker compose --env-file deploy/<env>.env -f deploy/compose.yaml down` to stop one environment.
+
 ## Run the MCP server
 
-With Docker running, build the image and start one container per environment. Example for staging (replace the URL):
+With Docker running, build the image and start one container per environment. `./deploy/up.sh` (above) does this from the settings files; the manual equivalent for staging (replace the URL):
 
 ```bash
 docker build -t product-bundle-builder:dev .

@@ -6,6 +6,7 @@ a validation hash over the summary, idempotent create) to exercise the server's 
 
 import hashlib
 import json
+from datetime import date
 
 import httpx
 
@@ -52,6 +53,9 @@ class FakePortal:
         self.down = False  # simulate an outage
         self.kits = {9003}  # ids that exist in the portal but are kits, so they are not catalog products
         self.fail_next: tuple[int, str] | None = None  # make the next create fail with (status, code)
+        self.existing_bundles: list[dict] = []  # bundles made before the test, as GET /mcp/bundles lists them
+        self.bundle_dates = True  # False: an older portal that ignores the date filter and sends no created_at
+        self.now = f"{date.today()} 10:00:00"  # created_at given to bundles created during the test
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -82,9 +86,7 @@ class FakePortal:
         if path == "/mcp/bundles" and request.method == "POST":
             return self._create(request)
         if path == "/mcp/bundles" and request.method == "GET":
-            items = [{"product_id": c["bundle"]["product_id"], "name": c["bundle"]["name"], "active": False,
-                      "orderable": True, "component_count": len(c["bundle"]["components"])} for c in self.created]
-            return _json(200, {"items": items, "total": len(items), "limit": 25, "offset": 0})
+            return self._bundles(request)
         if path.startswith("/mcp/bundles/") and path.removeprefix("/mcp/bundles/").isdigit():
             found = [c["bundle"] for c in self.created if c["bundle"]["product_id"] == int(path.rsplit("/", 1)[1])]
             return _json(200, found[0]) if found else _error(404, "not_found", "Bundle not found")
@@ -100,6 +102,27 @@ class FakePortal:
         if name not in accounts or accounts[name][0] != password:
             return _error(401, "invalid_credentials", "Invalid username or password")
         return _json(200, {"access_token": accounts[name][1], "expires_in": 28800, "user": {"id": accounts[name][2], "username": name}})
+
+    def _bundles(self, request: httpx.Request) -> httpx.Response:
+        """GET /mcp/bundles: newest first, with the q, status and (when bundle_dates) created date filters."""
+        params = request.url.params
+        made = [{"product_id": c["bundle"]["product_id"], "name": c["bundle"]["name"], "active": False,
+                 "orderable": True, "component_count": len(c["bundle"]["components"]), "created_at": self.now}
+                for c in self.created]
+        rows = sorted([*self.existing_bundles, *made], key=lambda row: row["product_id"], reverse=True)
+        q = params.get("q", "").casefold()
+        rows = [row for row in rows if q in row["name"].casefold()]
+        if params.get("status") in ("active", "inactive"):
+            rows = [row for row in rows if row["active"] == (params["status"] == "active")]
+        if self.bundle_dates:
+            if "created_from" in params:
+                rows = [row for row in rows if row["created_at"][:10] >= params["created_from"]]
+            if "created_to" in params:
+                rows = [row for row in rows if row["created_at"][:10] <= params["created_to"]]
+        else:
+            rows = [{key: value for key, value in row.items() if key != "created_at"} for row in rows]
+        limit, offset = int(params.get("limit", 25)), int(params.get("offset", 0))
+        return _json(200, {"items": rows[offset:offset + limit], "total": len(rows), "limit": limit, "offset": offset})
 
     def _products(self, request: httpx.Request) -> httpx.Response:
         params = request.url.params

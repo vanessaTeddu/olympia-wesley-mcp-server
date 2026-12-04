@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,12 +20,23 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, StringConstraints
 
+from bundle_mcp.instructions import server_instructions
 from bundle_mcp.oauth import PortalOAuthProvider, add_login_page
+from bundle_mcp.prompts import add_prompts
+from bundle_mcp.resources import add_resources
 from bundles.draft import BundleDraft, BundleSpec, ConfirmedBundle
 from bundles.lookup import Candidate, LookupResult, lookup_products, to_candidate
 from bundles.service import BundleService
 from client.product_extraction import ProductRequest
-from portal.client import PortalAuthError, PortalClient, PortalError, PortalSettings, ProductOptions
+from portal.client import (
+    BundleDetail,
+    BundleListItem,
+    PortalAuthError,
+    PortalClient,
+    PortalError,
+    PortalSettings,
+    ProductOptions,
+)
 
 traffic_log = logging.getLogger("bundle_mcp.traffic")
 traffic_log.propagate = False
@@ -34,6 +45,7 @@ TokenProvider = Callable[[Context], str]
 BEARER = re.compile(r"Bearer\s+(\S+)", re.IGNORECASE)
 MAX_PRODUCTS_PER_LOOKUP = 20
 MAX_PRODUCTS_PER_PAGE = 50
+MAX_BUNDLES_PER_PAGE = 50
 
 
 async def log_mcp_message(
@@ -86,6 +98,19 @@ class ProductList(BaseModel):
     next_offset: int | None = Field(description="Pass this as offset to get the next page. None on the last page.")
 
 
+class BundleDetails(BaseModel):
+    environment: str
+    bundle: BundleDetail
+
+
+class BundleList(BaseModel):
+    environment: str
+    bundles: list[BundleListItem] = Field(description="Newest first.")
+    total: int = Field(description="How many bundles match, across all pages.")
+    offset: int
+    next_offset: int | None = Field(description="Pass this as offset to get the next page. None on the last page.")
+
+
 def create_server(
     portal: PortalClient, environment: str, token_for: TokenProvider = bearer_token, public_url: str | None = None
 ) -> MCPServer:
@@ -113,18 +138,14 @@ def create_server(
         }
     server = MCPServer(
         f"Product Bundle Builder ({environment})",
-        instructions=(
-            f"This server works on the {environment.upper()} portal. Bundles are saved there as inactive products. "
-            "Look up components with resolve_products, browse the catalog with list_products, and get the category "
-            "and storage ids with get_bundle_options. "
-            "Create a draft, show the user its summary and warnings, and call confirm_bundle only after the user "
-            "explicitly approves that draft version."
-        ),
+        instructions=server_instructions(environment, oauth=provider is not None),
         middleware=[log_mcp_message],
         **oauth,
     )
     if provider is not None:
         add_login_page(server, provider, environment)
+    add_prompts(server, environment)
+    add_resources(server, portal, environment, token_for)
     log_in_again = "Reconnect the connector to sign in again." if provider else "Log in again to get a new token."
 
     def failure(error: Exception) -> ToolError:
@@ -183,6 +204,53 @@ def create_server(
             offset=page.offset,
             next_offset=end if page.items and end < page.total else None,
         )
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def list_bundles(
+        ctx: Context,
+        query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None,
+        status: Literal["all", "active", "inactive"] = "all",
+        limit: Annotated[int, Field(strict=True, ge=1, le=MAX_BUNDLES_PER_PAGE)] = 25,
+        offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+    ) -> BundleList:
+        """List the bundles that already exist in the portal, newest first, one page at a time.
+
+        Use it when the user asks which bundles exist. Narrow by part of a name or by status (bundles made
+        here start inactive). Say how many bundles match in total. When the user asks for all bundles, keep
+        calling with next_offset until it is None; otherwise fetch more only if the user wants more.
+        """
+        try:
+            page = await portal.list_bundles(token_for(ctx), q=query, status=status, limit=limit, offset=offset)
+        except PortalError as error:
+            raise failure(error) from error
+        end = page.offset + len(page.items)
+        return BundleList(
+            environment=environment,
+            bundles=page.items,
+            total=page.total,
+            offset=page.offset,
+            next_offset=end if page.items and end < page.total else None,
+        )
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def get_bundle(
+        product_id: Annotated[int, Field(strict=True, gt=0, description="The bundle's product id.")],
+        ctx: Context,
+    ) -> BundleDetails:
+        """Show one existing bundle from the portal: its components with quantities, price, cost, category,
+        location and whether it is active.
+
+        Use the product_id from list_bundles (search by name there first) or from confirm_bundle. Drafts that
+        were never confirmed are not in the portal; use get_bundle_draft for those.
+        """
+        try:
+            raw = await portal.get_bundle(token_for(ctx), product_id)
+        except PortalError as error:
+            raise failure(error) from error
+        try:
+            return BundleDetails(environment=environment, bundle=BundleDetail.model_validate(raw))
+        except ValueError as error:
+            raise ToolError("The portal did not answer with a bundle.") from error
 
     @server.tool()
     async def create_bundle_draft(bundle: BundleSpec, ctx: Context) -> BundleDraft:

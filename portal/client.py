@@ -8,6 +8,7 @@ The token is validated before it is sent and never appears in an error message.
 import hashlib
 import os
 import re
+from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -85,6 +86,8 @@ class BundleListItem(_Model):
     location_id: int | None = None
     sell: str | float | None = None
     component_count: int = 0
+    # When the bundle was created, in the portal's time zone. None from a portal that does not send it yet.
+    created_at: datetime | None = None
 
 
 class BundlePage(_Model):
@@ -115,6 +118,33 @@ class ValidationResult(_Model):
     warnings: list[dict[str, Any]] = []
     duplicates: list[dict[str, Any]] = []
     summary: dict[str, Any] | None = None
+
+
+class BundleComponent(_Model):
+    product_id: int
+    quantity: int
+    name: str = ""
+    location_id: int | None = None
+    active: bool | None = None
+
+
+class BundleDetail(BaseModel):
+    """One bundle as GET /mcp/bundles/{id} returns it. Fields the portal adds later are kept, not dropped."""
+
+    model_config = ConfigDict(extra="allow")
+
+    product_id: int
+    name: str
+    category_id: int | None = None
+    category_name: str = ""
+    location_id: int | None = None
+    visibility: str = ""
+    active: bool
+    orderable: bool | None = None
+    sell: str | float | None = None
+    cost: str | float | None = None
+    assigned_accounts: int | None = None
+    components: list[BundleComponent] = []
 
 
 class CreatedBundle(_Model):
@@ -270,11 +300,21 @@ class PortalClient:
         *,
         q: str | None = None,
         status: Literal["all", "active", "inactive"] = "all",
+        created_from: date | None = None,
+        created_to: date | None = None,
         limit: int = 25,
         offset: int = 0,
     ) -> BundlePage:
-        params = _params(q=q, status=status, limit=limit, offset=offset)
-        return BundlePage.model_validate(await self._request("GET", "/mcp/bundles", token, params=params))
+        """Bundles, newest first. created_from and created_to are inclusive dates in the portal's time zone."""
+        params = _params(
+            q=q, status=status, limit=limit, offset=offset,
+            created_from=created_from.isoformat() if created_from else None,
+            created_to=created_to.isoformat() if created_to else None,
+        )
+        page = BundlePage.model_validate(await self._request("GET", "/mcp/bundles", token, params=params))
+        if created_from or created_to:
+            _check_created_dates(page, created_from, created_to)
+        return page
 
     async def get_bundle(self, token: str, product_id: int) -> dict[str, Any]:
         if isinstance(product_id, bool) or not isinstance(product_id, int) or product_id < 1:
@@ -323,6 +363,20 @@ class PortalClient:
             # The error text names the host or the failure, never the request headers.
             raise PortalUnavailable("portal_unreachable", f"Could not reach the portal ({type(error).__name__}).") from error
         return _read(response)
+
+
+def _check_created_dates(page: BundlePage, created_from: date | None, created_to: date | None) -> None:
+    """A portal that does not know the date filter ignores it and returns every bundle. Refuse that answer
+    rather than show bundles from outside the range the user asked for."""
+    for item in page.items:
+        day = item.created_at.date() if item.created_at else None
+        if day is None or (created_from and day < created_from) or (created_to and day > created_to):
+            raise PortalUnavailable(
+                "bad_response",
+                "The portal did not filter bundles by created date. It may not support created_from and "
+                "created_to on GET /mcp/bundles yet.",
+                status=200,
+            )
 
 
 def _params(**values: Any) -> dict[str, Any]:
