@@ -273,15 +273,19 @@ def test_gateway_hosts_are_accepted_with_and_without_a_port(monkeypatch):
 
 # -- the login page: template, stylesheet and escaping
 
-def test_the_login_page_loads_its_stylesheet_from_this_server_only():
+def test_the_login_page_loads_its_stylesheet_and_script_from_this_server_only():
     with Flow() as flow:
         page = flow.http.get(flow.start(flow.register().json()["client_id"]))
         assert '<link rel="stylesheet" href="/login.css">' in page.text
         policy = page.headers["content-security-policy"]
-        assert "style-src 'self';" in policy and "unsafe-inline" not in policy and "script-src" not in policy
+        assert "style-src 'self';" in policy and "script-src 'self';" in policy and "unsafe-inline" not in policy
         css = flow.http.get("/login.css")
         assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
         assert ".alert" in css.text
+        assert '<script src="/login.js" defer></script>' in page.text
+        assert 'type="button" aria-controls="portal-password"' in page.text
+        script = flow.http.get("/login.js")
+        assert script.status_code == 200 and script.headers["content-type"].startswith("text/javascript")
 
 
 def test_text_from_outside_is_escaped_on_the_login_page():
