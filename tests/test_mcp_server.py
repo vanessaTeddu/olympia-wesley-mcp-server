@@ -61,9 +61,10 @@ def test_get_bundle_options_names_the_environment():
     run(check())
 
 
-def test_resolve_products_finds_ambiguous_and_missing_names():
+def test_resolve_products_retries_only_when_the_active_name_search_misses():
     async def check():
-        result = await Harness().call("resolve_products", {"products": [
+        harness = Harness()
+        result = await harness.call("resolve_products", {"products": [
             {"name": "Alpha - Lipoic Acid 25mg/ml", "quantity": 2},
             {"name": "Anastrozole", "quantity": 1},
             {"name": "alcohol swabs (100ct) box", "quantity": 1},
@@ -75,7 +76,21 @@ def test_resolve_products_finds_ambiguous_and_missing_names():
         assert exact["candidates"][0]["cold_ship"] is True and exact["request"]["quantity"] == 2
         assert ambiguous["status"] == "AMBIGUOUS" and {c["product_id"] for c in ambiguous["candidates"]} == {1153, 608}
         assert case_insensitive["status"] == "RESOLVED" and case_insensitive["candidates"][0]["product_id"] == 1127
-        assert retired["status"] == "NOT_FOUND" and missing["status"] == "NOT_FOUND"
+        assert retired["status"] == "INACTIVE" and retired["total_matches"] == 1
+        assert [c["product_id"] for c in retired["candidates"]] == [9002]
+        assert missing["status"] == "NOT_FOUND" and missing["total_matches"] == 0
+        searches = {}
+        for request in harness.portal.requests:
+            assert request.url.path == "/mcp/products"
+            params = request.url.params
+            searches.setdefault(params["q"], []).append(params.get("include_inactive"))
+        assert searches == {
+            "Alpha - Lipoic Acid 25mg/ml": [None],
+            "Anastrozole": [None],
+            "alcohol swabs (100ct) box": [None],
+            "Retired Thing": [None, "1"],
+            "Imaginary": [None, "1"],
+        }
 
     run(check())
 
@@ -103,7 +118,8 @@ def test_a_bare_number_is_looked_up_by_product_id():
         assert [c["product_id"] for c in by_id["candidates"]] == [1661] and by_id["candidates"][0]["cold_ship"] is True
         # Eligibility is the portal's call at validation: a controlled product is still shown, with its flag.
         assert controlled["status"] == "RESOLVED" and controlled["candidates"][0]["controlled"] == 2
-        assert inactive["status"] == "NOT_FOUND" and kit["status"] == "NOT_FOUND" and unknown["status"] == "NOT_FOUND"
+        assert inactive["status"] == "INACTIVE" and inactive["candidates"][0]["product_id"] == 9002
+        assert kit["status"] == "NOT_FOUND" and unknown["status"] == "NOT_FOUND"
         paths = [r.url.path for r in harness.portal.requests]
         assert paths.count("/mcp/products") == 0, "an id is not searched as text"
         assert sorted(paths) == sorted(f"/mcp/products/{i}" for i in (1661, 9001, 9002, 9003, 424242))
@@ -118,7 +134,7 @@ def test_numbers_that_are_not_product_ids_are_searched_as_names():
         result = await harness.call("resolve_products", {"products": [{"name": n, "quantity": 1} for n in names]})
         assert [r["status"] for r in result["results"]] == ["NOT_FOUND"] * 5
         searches = [r.url.params["q"] for r in harness.portal.requests if r.url.path == "/mcp/products"]
-        assert sorted(searches) == sorted(names)
+        assert sorted(searches) == sorted(names * 2)
         assert not [r for r in harness.portal.requests if r.url.path.startswith("/mcp/products/")]
 
     run(check())

@@ -145,7 +145,7 @@ def create_server(
         products: Annotated[list[ProductRequest], Field(min_length=1, max_length=MAX_PRODUCTS_PER_LOOKUP)],
         ctx: Context,
     ) -> ResolveProductsResult:
-        """Find active catalog products by name, or by id when the name is just a number. Returns candidates with ids; the user settles any AMBIGUOUS match."""
+        """Find catalog products by name or numeric id. Ask the user to settle AMBIGUOUS matches. Explain INACTIVE matches to the user and use RESOLVED products as components."""
         try:
             results = await lookup_products(portal, token_for(ctx), products)
         except PortalError as error:
