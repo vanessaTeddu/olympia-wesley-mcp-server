@@ -230,19 +230,21 @@ EXPIRED = "This sign-in link has expired or was already used. Start again from C
 _HERE = Path(__file__).parent
 _templates = Environment(loader=FileSystemLoader(_HERE / "templates"), autoescape=True)
 _LOGIN_CSS = (_HERE / "static" / "login.css").read_text(encoding="utf-8")
+_LOGIN_JS = (_HERE / "static" / "login.js").read_text(encoding="utf-8")
+_LOGIN_LOGO = (_HERE / "static" / "icons" / "logo.png").read_bytes()
 
 
 def _security_headers(form_action: str) -> dict[str, str]:
     """Headers for every login page.
 
-    Styles may only come from this server (/login.css); no scripts, images or fonts; the page cannot be framed.
+    Styles, scripts, and images must come from this server. Fonts and framing are blocked.
     The form posts here, and a successful sign-in redirects the browser back to the client (Claude). Browsers apply
     form-action to that redirect too, so the client's origin must be listed or the browser blocks the return.
     """
     return {
         "Cache-Control": "no-store",
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": f"default-src 'none'; style-src 'self'; form-action {form_action}; frame-ancestors 'none'",
+        "Content-Security-Policy": f"default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action {form_action}; frame-ancestors 'none'",
         "Referrer-Policy": "no-referrer",
     }
 
@@ -264,6 +266,14 @@ def add_login_page(server: Any, provider: PortalOAuthProvider, environment: str)
     @server.custom_route("/login.css", methods=["GET"])
     async def login_css(request: Request) -> Response:
         return Response(_LOGIN_CSS, media_type="text/css", headers={"Cache-Control": "public, max-age=3600"})
+
+    @server.custom_route("/login.js", methods=["GET"])
+    async def login_js(request: Request) -> Response:
+        return Response(_LOGIN_JS, media_type="text/javascript", headers={"Cache-Control": "public, max-age=3600"})
+
+    @server.custom_route("/login-logo.png", methods=["GET"])
+    async def login_logo(request: Request) -> Response:
+        return Response(_LOGIN_LOGO, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
     @server.custom_route("/login", methods=["GET", "POST"])
     async def login(request: Request) -> Response:
