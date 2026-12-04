@@ -1,7 +1,8 @@
-"""Let each person connect from Claude with their own portal account (OAuth), served by this MCP server.
+"""Let each person connect from Claude or ChatGPT with their own portal account (OAuth), served by this MCP server.
+Below, "Claude" stands for whichever of the two apps is connecting; both follow the same steps.
 
 How it works:
-1. Claude registers itself (only Claude's own callback, or a program on the person's computer, is accepted).
+1. Claude registers itself (only Claude's or ChatGPT's own callback, or a program on the person's computer, is accepted).
 2. Claude sends the person's browser to /authorize; we send it on to our own login page.
 3. The person types their portal username and password there, never into the chat. We exchange them for a portal
    token with the portal's existing /mcp/auth/login and send the browser back to Claude with a one-time code.
@@ -13,6 +14,7 @@ The portal cannot renew a token without the password, so there are no refresh to
 process and expect everyone to sign in again after a restart.
 """
 
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -42,6 +44,12 @@ from portal.client import PortalAuthError, PortalClient, PortalError, PortalUnav
 
 # Claude's callback for connectors added on claude.ai (also used by Claude Desktop and mobile).
 CLAUDE_REDIRECTS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")
+# ChatGPT's callbacks for a custom MCP server (developer mode). It uses one address per connector,
+# connector/oauth/<callback id>, because this server does not support RFC 9207 (the "iss" parameter); servers that do
+# get the fixed address instead. Both are accepted. Only chatgpt.com itself matches: fullmatch rejects anything
+# before or after the pattern, such as chatgpt.com.evil.example, a query string or a longer path.
+CHATGPT_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
+CHATGPT_CALLBACK = re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]{1,128}")
 LOGIN_PAGE_SECONDS = 600  # how long a login page stays usable
 CODE_SECONDS = 300  # how long Claude has to swap the one-time code for an access token
 LOGINS_PER_WINDOW = 20  # sign-in attempts per address, before they reach the portal (whose own lockout still applies)
@@ -67,10 +75,11 @@ class _PendingLogin:
 
 
 def allowed_redirect(uri: str) -> bool:
-    """Claude's own callback, or a program on the person's own computer (Claude Code listens on localhost)."""
+    """Claude's or ChatGPT's own callback, or a program on the person's own computer (Claude Code listens on localhost)."""
     parts = urlsplit(uri)
     local = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
-    return uri in CLAUDE_REDIRECTS or local
+    chatgpt = uri == CHATGPT_REDIRECT or CHATGPT_CALLBACK.fullmatch(uri) is not None
+    return uri in CLAUDE_REDIRECTS or chatgpt or local
 
 
 class PortalOAuthProvider:
@@ -128,10 +137,10 @@ class PortalOAuthProvider:
         wrong username or password, PortalError when the portal cannot be reached."""
         pending = self._pending.get(request_id)
         if pending is None or pending.expires_at < self._clock():
-            raise AuthorizeError("access_denied", "This sign-in link has expired. Start again from Claude.")
+            raise AuthorizeError("access_denied", "This sign-in link has expired. Start again from the app you were connecting.")
         login = await self._portal.login(username, password)
         if self._pending.pop(request_id, None) is None:  # one use only, even if two submits race
-            raise AuthorizeError("access_denied", "This sign-in link has already been used. Start again from Claude.")
+            raise AuthorizeError("access_denied", "This sign-in link has already been used. Start again from the app you were connecting.")
         now = self._clock()
         code = secrets.token_urlsafe(32)
         self._codes[code] = PortalCode(
@@ -223,7 +232,7 @@ def _trim(table: dict) -> None:
 # -- the login page
 
 
-EXPIRED = "This sign-in link has expired or was already used. Start again from Claude."
+EXPIRED = "This sign-in link has expired or was already used. Start again from the app you were connecting."
 
 # Loaded once at startup. autoescape=True: every {{ value }} in a template is HTML-escaped, so text from outside
 # (an error message, the name a client registered with) can never become HTML on the login page.
@@ -238,7 +247,7 @@ def _security_headers(form_action: str) -> dict[str, str]:
     """Headers for every login page.
 
     Styles, scripts, and images must come from this server. Fonts and framing are blocked.
-    The form posts here, and a successful sign-in redirects the browser back to the client (Claude). Browsers apply
+    The form posts here, and a successful sign-in redirects the browser back to the client (Claude or ChatGPT). Browsers apply
     form-action to that redirect too, so the client's origin must be listed or the browser blocks the return.
     """
     return {
