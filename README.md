@@ -18,7 +18,7 @@ Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=
 | Tool | What it does |
 | --- | --- |
 | `get_bundle_options` | Lists categories, locations, units and storage instructions with their ids. |
-| `resolve_products` | Finds active catalog products by name, or by product id when the name is just a number (looked up directly, never searched as text). Statuses: `RESOLVED`, `AMBIGUOUS`, `NOT_FOUND`. Ids need a portal that has `GET /mcp/products/{id}`. |
+| `resolve_products` | Finds catalog products by name or numeric product ID. If the active name search has zero matches, it retries the same query with inactive products included. IDs use `GET /mcp/products/{id}` directly. Returns `RESOLVED`, `AMBIGUOUS`, `INACTIVE`, or `NOT_FOUND`. |
 | `list_products` | Browses active catalog products a page at a time (up to 50, with `next_offset` for the next page), optionally narrowed by part of a name, a category id or a location id. Being listed does not guarantee the portal accepts a product as a component; that is decided when the draft is validated. |
 | `list_bundles` | Lists bundles that already exist in the portal, newest first, a page at a time (up to 50, with `next_offset` for the next page), optionally narrowed by part of a name and by status (`all`, `active`, `inactive`). Asked for all bundles, the client pages through to the end. |
 | `get_bundle` | Shows one existing bundle by its product id (from `list_bundles` or `confirm_bundle`): components with quantities, price, cost, category, location and status. Uses `GET /mcp/bundles/{id}`. |

@@ -30,13 +30,13 @@ class Candidate(BaseModel):
 
 class LookupResult(BaseModel):
     request: ProductRequest
-    status: Literal["RESOLVED", "AMBIGUOUS", "NOT_FOUND"]
+    status: Literal["RESOLVED", "AMBIGUOUS", "INACTIVE", "NOT_FOUND"]
     candidates: list[Candidate]
     total_matches: int
 
 
 async def lookup_products(portal: PortalClient, token: str, requests: Sequence[ProductRequest]) -> list[LookupResult]:
-    """Find the active catalog product(s) for each request, in order.
+    """Find catalog products for each request, preferring active matches, in order.
 
     A name that is a bare number is a product id and is looked up directly; anything else is searched by name.
     The portal decides eligibility when the draft is validated.
@@ -48,10 +48,11 @@ async def lookup_products(portal: PortalClient, token: str, requests: Sequence[P
 async def _find(portal: PortalClient, token: str, request: ProductRequest) -> tuple[list[PortalProduct], int]:
     if PRODUCT_ID.fullmatch(request.name):
         product = await portal.get_product(token, int(request.name))
-        # By id the portal also returns inactive products; like a name search, this finds active ones only.
-        items = [product] if product is not None and product.active else []
+        items = [product] if product is not None else []
         return items, len(items)
     page = await portal.search_products(token, q=request.name, limit=CANDIDATE_LIMIT)
+    if page.total == 0:
+        page = await portal.search_products(token, q=request.name, include_inactive=True, limit=CANDIDATE_LIMIT)
     return page.items, page.total
 
 
@@ -62,6 +63,8 @@ def _result(request: ProductRequest, items: list[PortalProduct], total: int) -> 
     candidates = exact if len(exact) == 1 else items
     if not candidates:
         status = "NOT_FOUND"
+    elif all(not product.active for product in candidates):
+        status = "INACTIVE"
     elif len(candidates) == 1 and (exact or total == 1):
         status = "RESOLVED"
     else:

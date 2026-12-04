@@ -127,7 +127,9 @@ class FakePortal:
     def _products(self, request: httpx.Request) -> httpx.Response:
         params = request.url.params
         q = params.get("q", "").casefold()
-        items = [self._shape(p) for p in self.catalog.values() if p["active"] and q in p["name"].casefold()]
+        include_inactive = params.get("include_inactive") == "1"
+        items = [self._shape(p) for p in self.catalog.values()
+                 if (p["active"] or include_inactive) and q in p["name"].casefold()]
         for field in ("category_id", "location_id"):
             if field in params:
                 items = [p for p in items if p[field] == int(params[field])]
