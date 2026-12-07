@@ -31,6 +31,7 @@ from portal.client import (
     ProductOptions,
     ProductPage,
     ValidationResult,
+    require_current_rules,
     validation_from_refusal,
 )
 
@@ -322,6 +323,7 @@ def create_app(portal: PortalClient, settings: AppSettings, clock: Callable[[], 
     # -- validate and confirm
 
     def review_view(session: Session, spec: BundleSpec, result: ValidationResult) -> ReviewView:
+        result = require_current_rules(result)
         valid = result.valid and result.validation_hash is not None
         review = session.add_review(spec, result.validation_hash) if valid else None
         return ReviewView(
@@ -351,6 +353,7 @@ def create_app(portal: PortalClient, settings: AppSettings, clock: Callable[[], 
                 result = validation_from_refusal(error)
                 if result is None:
                     raise
+                result = require_current_rules(result)
                 # Nothing was created, and the old approval must not be reused.
                 session.reviews.pop(review.review_id, None)
                 if result.valid:

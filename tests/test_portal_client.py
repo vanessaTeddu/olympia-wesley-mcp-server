@@ -20,7 +20,7 @@ TOKEN = "a1" * 32
 HASH = "48e463b0eab85cf9a9b87316ac8d21876d2c707d8cde1cb071c429d0292704c3"
 FIXTURES = Path(__file__).parent / "fixtures"
 BUNDLE = {
-    "title": "ZZ TEST create", "category": 15, "sell": 100, "cost": 20, "minimum": 70,
+    "title": "ZZ TEST create", "category": 15, "compounding_type": "503A", "sell": 100, "cost": 20, "minimum": 70,
     "components": [{"product_id": 1661, "quantity": 2}, {"product_id": 1127, "quantity": 1}],
 }
 

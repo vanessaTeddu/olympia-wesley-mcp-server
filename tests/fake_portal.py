@@ -14,8 +14,8 @@ TOKEN = "a1" * 32
 OTHER_TOKEN = "b2" * 32
 
 CATALOG = [
-    {"product_id": 1661, "name": "Alpha - Lipoic Acid 25mg/ml", "location_id": 1, "cold_ship": True, "controlled": 0, "active": True},
-    {"product_id": 1127, "name": "Alcohol swabs (100ct) box", "location_id": 1, "cold_ship": False, "controlled": 0, "active": True, "category_id": 10},
+    {"product_id": 1661, "name": "Alpha - Lipoic Acid 25mg/ml", "sterile": True, "location_id": 1, "cold_ship": True, "controlled": 0, "active": True},
+    {"product_id": 1127, "name": "Alcohol swabs (100ct) box", "location_id": 1, "cold_ship": False, "controlled": 0, "active": True, "category_id": 10, "is_supply": True},
     {"product_id": 1153, "name": "Anastrozole 0.25mg IR Capsules", "location_id": 1, "cold_ship": False, "controlled": 0, "active": True},
     {"product_id": 608, "name": "Anastrozole 0.5mg IR Capsules", "location_id": 1, "cold_ship": False, "controlled": 0, "active": True},
     {"product_id": 9001, "name": "Controlled Thing", "location_id": 1, "cold_ship": False, "controlled": 2, "active": True},
@@ -27,7 +27,7 @@ OPTIONS = {
     "units": [{"id": 4, "name": "KIT"}],
     "storage_instructions": [{"id": 3, "name": "Keep refrigerated"}],
 }
-FIELDS = {"title", "category", "sell", "cost", "minimum", "dispense_size", "concentration", "vial_count", "storage_instruction", "components"}
+FIELDS = {"title", "category", "sell", "cost", "minimum", "dispense_size", "concentration", "vial_count", "storage_instruction", "compounding_type", "components"}
 
 
 def _json(status: int, body) -> httpx.Response:
@@ -55,6 +55,7 @@ class FakePortal:
         self.fail_next: tuple[int, str] | None = None  # make the next create fail with (status, code)
         self.existing_bundles: list[dict] = []  # bundles made before the test, as GET /mcp/bundles lists them
         self.bundle_dates = True  # False: an older portal that ignores the date filter and sends no created_at
+        self.reports_rules = True  # False: an older portal whose summary has no 503A/503B or state restriction
         self.now = f"{date.today()} 10:00:00"  # created_at given to bundles created during the test
 
     def transport(self) -> httpx.MockTransport:
@@ -139,7 +140,8 @@ class FakePortal:
     @staticmethod
     def _shape(product: dict) -> dict:
         return {"label_name": "", "dispense_size": "", "concentration": "", "category_id": 3,
-                "visibility": "prescriptions", "kit_component_only": False, "sell": "9.00", **product}
+                "visibility": "prescriptions", "kit_component_only": False, "sell": "9.00",
+                "compounding_type": "503A", "is_supply": False, **product}
 
     def _product(self, raw_id: str) -> httpx.Response:
         """GET /mcp/products/{id}: any catalog product, active or not; kits and unknown ids are 404."""
@@ -170,6 +172,9 @@ class FakePortal:
                 errors.append({"field": field, "code": "not_found", "message": "Product is not available."})
             elif product["controlled"]:
                 errors.append({"field": field, "code": "controlled", "message": "Controlled products cannot be components."})
+            kind = body.get("compounding_type", "503B")
+            if product is not None and not product.get("is_supply") and product.get("compounding_type", "503A") != kind:
+                errors.append({"field": field, "code": f"component_not_{kind.lower()}", "message": f"A {kind} bundle can only contain {kind} products and supplies."})
             if item.get("product_id") in seen:
                 errors.append({"field": field, "code": "duplicate_component", "message": "Product is listed twice."})
             seen.add(item.get("product_id"))
@@ -179,13 +184,20 @@ class FakePortal:
         cold = any(self.catalog[i["product_id"]]["cold_ship"] for i in components)
         if cold and "storage_instruction" not in body:
             warnings.append({"field": "storage_instruction", "code": "storage_instruction_missing", "message": "Ships cold with no storage instruction."})
-        if len(components) > 1 and "vial_count" not in body:
-            warnings.append({"field": "vial_count", "code": "vial_count_not_set", "message": "No vial_count was given, so it will be saved as 1."})
+        if "compounding_type" not in body:
+            warnings.append({"field": "compounding_type", "code": "compounding_type_not_set", "message": "It will be saved as 503B."})
+        warnings.append({"field": "restricted_states", "code": "state_restricted", "message": "This bundle will be blocked in California (CA). Staff can change this in the portal."})
+        vials = sum(i["quantity"] for i in components
+                    if self.catalog[i["product_id"]].get("sterile") and not self.catalog[i["product_id"]].get("is_supply"))
         summary = {
             "name": body["title"].strip(), "category": body["category"], "cold_ship": int(cold),
-            "sell": body.get("sell", 0) + self.sell_markup, "vial_count": body.get("vial_count", 1),
+            "sell": body.get("sell", 0) + self.sell_markup, "vial_count": body.get("vial_count", vials),
             "components": [{"product_id": i["product_id"], "quantity": i["quantity"]} for i in components],
+            "compounding_type": body.get("compounding_type", "503B"),
+            "restricted_states": ["CA"],
         }
+        if not self.reports_rules:
+            del summary["compounding_type"], summary["restricted_states"]
         digest = hashlib.sha256(json.dumps(summary, sort_keys=True).encode()).hexdigest()
         return {"errors": [], "warnings": warnings, "summary": summary, "hash": digest}
 
@@ -218,7 +230,8 @@ class FakePortal:
         response = {
             "created": True, "replayed": False, "validation_hash": given, "warnings": check["warnings"],
             "bundle": {"product_id": product_id, "name": check["summary"]["name"], "active": False, "is_bundle": True,
-                       "components": check["summary"]["components"]},
+                       "components": check["summary"]["components"], "compounding_type": check["summary"]["compounding_type"],
+                       "restricted_states": check["summary"]["restricted_states"]},
         }
         self.created.append(response)
         self._by_key[(owner, key)] = response

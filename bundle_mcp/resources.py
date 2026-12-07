@@ -36,14 +36,17 @@ Drafts live in this server's memory and are lost when it restarts. Created bundl
 | --- | --- | --- |
 | Name | Yes | |
 | Category | Yes | |
+| 503A or 503B | No, but you are asked | 503B |
 | Components and quantities | Yes, at least one | |
 | Price, cost, minimum price | No | Saved as 0. The minimum is never worked out automatically. |
-| Dispense size | No | "1 Kit" |
-| Concentration | No | Empty |
-| Vial count | No (1 to 100) | 1 |
+| Dispense size | No | Filled from the components: quantity, size and name of each |
+| Concentration | No | Filled from the components: a numbered list of strengths |
+| Vial count | No (0 to 100) | Total quantity of vials. Capsules and supplies count 0 |
 | Storage instruction | Needed in practice when any component ships cold | None |
 
 ## What the portal checks
+- A bundle may contain only products of its own type: no 503A products in a **503B** bundle and no 503B products in a **503A** bundle. Supplies (syringes, swabs and the like) are allowed in both.
+- New bundles are blocked in **California (CA)**. The draft warns about it, and staff can change it in the portal.
 - **Errors** must be fixed before the bundle can be created.
 - **Warnings** do not block creation; read them before approving.
 - **Possible duplicates** are existing bundles that look the same.

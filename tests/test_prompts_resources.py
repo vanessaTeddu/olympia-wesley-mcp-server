@@ -11,7 +11,7 @@ from fake_portal import TOKEN, FakePortal
 from portal.client import PortalClient, PortalSettings
 
 SPEC = {
-    "title": "ZZ TEST kit", "category_id": 15, "sell": 100, "cost": 20, "minimum": 70,
+    "title": "ZZ TEST kit", "category_id": 15, "compounding_type": "503A", "sell": 100, "cost": 20, "minimum": 70,
     "components": [{"product_id": 1661, "quantity": 2}, {"product_id": 1127, "quantity": 1}],
 }
 
@@ -112,7 +112,7 @@ def test_guide_resource_needs_no_portal_call():
         h = Harness(environment="production")
         guide = await h.read("bundles://guide")
         assert guide.startswith("# How product bundles work (PRODUCTION portal)")
-        assert '"1 Kit"' in guide and "Saved as 0" in guide and "saved inactive" in guide
+        assert "Filled from the components" in guide and "Saved as 0" in guide and "saved inactive" in guide
         assert h.portal.requests == []
 
     run(check())

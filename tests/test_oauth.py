@@ -129,7 +129,7 @@ def test_two_people_each_act_as_themselves():
         mine = flow.connect("tester", "pw")
         theirs = flow.connect("other", "pw2")
         draft_call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_bundle_draft", "arguments": {
-            "bundle": {"title": "ZZ TEST kit", "category_id": 15, "components": [{"product_id": 1127, "quantity": 1}]}}}}
+            "bundle": {"title": "ZZ TEST kit", "category_id": 15, "compounding_type": "503A", "components": [{"product_id": 1127, "quantity": 1}]}}}}
         draft = flow.mcp(mine, draft_call).json()["result"]["structuredContent"]
         assert flow.portal.requests[-1].headers["Authorization"] == f"Bearer {TOKEN}"
 
