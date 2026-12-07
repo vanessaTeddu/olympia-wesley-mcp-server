@@ -14,7 +14,7 @@ from fake_portal import TOKEN, FakePortal
 from portal.client import PortalClient, PortalSettings
 
 SPEC = {
-    "title": "ZZ TEST app kit", "category_id": 15, "sell": 100, "cost": 20, "minimum": 70,
+    "title": "ZZ TEST app kit", "category_id": 15, "compounding_type": "503A", "sell": 100, "cost": 20, "minimum": 70,
     "components": [{"product_id": 1661, "quantity": 2}, {"product_id": 1127, "quantity": 1}],
 }
 ORIGIN = "https://testserver"
@@ -222,11 +222,18 @@ def test_a_configured_origin_is_allowed():
 # ---- validate and confirm
 
 
+def test_a_portal_without_the_new_rules_gets_no_review_to_confirm(user):
+    user.portal.reports_rules = False
+    body = user.validate().json()
+    assert body["valid"] is False and body["review_id"] is None
+    assert [e["code"] for e in body["errors"]] == ["portal_out_of_date"]
+
+
 def test_validate_returns_a_review_and_keeps_the_hash_on_the_server(user):
     response = user.validate()
     body = response.json()
     assert response.status_code == 200 and body["valid"] and body["review_id"] and body["environment"] == "development"
-    assert {w["code"] for w in body["warnings"]} == {"storage_instruction_missing", "vial_count_not_set"}
+    assert {w["code"] for w in body["warnings"]} == {"storage_instruction_missing", "state_restricted"}
     assert body["summary"]["name"] == "ZZ TEST app kit" and body["bundle"]["category_id"] == 15
     assert "validation_hash" not in response.text and TOKEN not in response.text
     assert user.portal.requests[-1].headers["Authorization"] == f"Bearer {TOKEN}"

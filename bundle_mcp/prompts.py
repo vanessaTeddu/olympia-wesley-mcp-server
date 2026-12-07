@@ -20,12 +20,13 @@ BUNDLE_FIELDS = (
     ("title", "Bundle name", "Required. The name of the new bundle, e.g. Recovery kit."),
     ("products", "Products and quantities", "Required. Each product with a whole-number quantity, e.g. 2x Zinc 50mg, 1x B12 1000mcg."),
     ("category", "Category", "Required. The category name, e.g. IV Kits."),
+    ("compounding_type", "503A or 503B", "503A or 503B. Saved as 503B if left out. Products must be the same type; supplies are always allowed."),
     ("sell", "Price", "The selling price, e.g. 100. Saved as 0 if left out."),
     ("cost", "Cost", "The cost, e.g. 20. Saved as 0 if left out."),
     ("minimum", "Minimum price", "The minimum price, e.g. 70. Saved as 0 if left out; never worked out automatically."),
-    ("dispense_size", "Dispense size", "Free text. Saved as 1 Kit if left out."),
-    ("concentration", "Concentration", "Free text. Saved empty if left out."),
-    ("vial_count", "Vial count", "Whole number of vials that ship, 1 to 100. Saved as 1 if left out."),
+    ("dispense_size", "Dispense size", "Free text. Filled from the products if left out."),
+    ("concentration", "Concentration", "Free text. Filled from the products if left out."),
+    ("vial_count", "Vial count", "Whole number of vials that ship, 0 to 100. Counted from the products if left out."),
     ("storage_instruction", "Storage instruction", "The storage instruction name. Needed when any product ships cold."),
 )
 
@@ -45,7 +46,7 @@ What I have so far:
 Please:
 1. Look up each product. If a match is ambiguous or not found, show me the options and let me choose. Every product needs a whole-number quantity; ask me for any that is missing.
 2. Match the category and storage instruction names to their ids with get_bundle_options. If a name matches more than one or none, show me the options.
-3. Before drafting, ask me for everything still missing in one message. The bundle name, the category and at least one product with its quantity are required. For price, cost and minimum price, ask me; anything I leave out is saved as 0. For dispense size, concentration and vial count, tell me the defaults and use them unless I give values. If any product ships cold, ask me for a storage instruction.
+3. Before drafting, ask me for everything still missing in one message. The bundle name, the category and at least one product with its quantity are required. Ask me whether it is 503A or 503B; if I do not answer, leave it out and tell me it will be saved as 503B. Every product must be that same type unless it is a supply; tell me about any that is not. For price, cost and minimum price, ask me; anything I leave out is saved as 0. Do not ask for dispense size, concentration or vial count: the portal fills them from the products unless I give values. If any product ships cold, ask me for a storage instruction.
 4. Create a draft and show me its summary, warnings, possible duplicates and errors.
 5. Do not create the bundle until I approve the exact draft version you showed me."""
 
@@ -58,6 +59,7 @@ def add_prompts(server: Any, environment: str) -> None:
         title: NewBundleArgs["title"] = "",
         products: NewBundleArgs["products"] = "",
         category: NewBundleArgs["category"] = "",
+        compounding_type: NewBundleArgs["compounding_type"] = "",
         sell: NewBundleArgs["sell"] = "",
         cost: NewBundleArgs["cost"] = "",
         minimum: NewBundleArgs["minimum"] = "",
@@ -68,7 +70,8 @@ def add_prompts(server: Any, environment: str) -> None:
     ) -> str:
         """Start a guided bundle with every field a draft needs. Fill in what you know; Claude asks for the rest, shows a draft, and creates nothing without your approval."""
         return new_bundle_request(environment, {
-            "title": title, "products": products, "category": category, "sell": sell, "cost": cost,
+            "title": title, "products": products, "category": category, "compounding_type": compounding_type,
+            "sell": sell, "cost": cost,
             "minimum": minimum, "dispense_size": dispense_size, "concentration": concentration,
             "vial_count": vial_count, "storage_instruction": storage_instruction,
         })

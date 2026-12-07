@@ -39,12 +39,18 @@ Tools are chosen by the model. The server also offers two things a person choose
 
 | Kind | Name | What it gives | Portal call |
 | --- | --- | --- | --- |
-| Prompt | `new_bundle` (optional: `title`, `products`, `category`, `sell`, `cost`, `minimum`, `dispense_size`, `concentration`, `vial_count`, `storage_instruction`) | A complete request covering every field a draft takes: what the person gave, what is missing, the defaults, and "do not create it until I approve the exact draft version". A test fails if a bundle field is added without adding it here. | None |
+| Prompt | `new_bundle` (optional: `title`, `products`, `category`, `compounding_type`, `sell`, `cost`, `minimum`, `dispense_size`, `concentration`, `vial_count`, `storage_instruction`) | A complete request covering every field a draft takes: what the person gave, what is missing, the defaults, and "do not create it until I approve the exact draft version". A test fails if a bundle field is added without adding it here. | None |
 | Prompt | `review_inactive_bundles` (optional `name_contains`) | A request to list every inactive bundle, newest first, without changing anything. | None |
 | Resource | `bundles://guide` | How bundles work: lifecycle, required fields and their defaults, what the portal checks. | None |
 | Resource | `bundles://bundle/{product_id}` | One existing bundle as JSON, read as the signed-in person. | `GET /mcp/bundles/{id}` |
 
 In Claude Code, prompts appear as `/` commands (for example `/mcp__bundles-dev__new_bundle`) and resources as `@` mentions. Other clients show them in their own menus, and some do not show them at all; every task still works through the tools. Prompts only fill in the chat, so the tools' checks and the approval rule still apply. The bundle resource uses a `{product_id}` template because only templates receive the request context that identifies the signed-in person.
+
+Every bundle is 503A or 503B (`compounding_type`, saved as the portal's `is_503b` flag). The person is asked, but does not have to answer: the portal saves **503B** when it is left out and says so in a warning. A bundle takes only products of its own type; supplies (the portal's configured supplies category) are allowed in both. The portal must be deployed with this field before this server, because an older portal rejects it as unknown.
+
+The portal also blocks every new bundle in **California (CA)** (a `deny` row in its state restrictions). The draft shows this as a `state_restricted` warning with `restricted_states`, and `get_bundle` returns the states a bundle is blocked in. Staff can change it in the portal.
+
+When the person leaves them out, the portal fills **dispense size**, **concentration** and **vial count** from the components. Supplies are skipped. Dispense size reads `1 x 30ml Amino Blend, 1 x 10ml B12 Methylcobalamin`; concentration is a numbered list of each item's strength. A vial is a sterile component that is not a supply, so capsules add nothing to the vial count. The draft shows all three for review.
 
 ## Authentication
 

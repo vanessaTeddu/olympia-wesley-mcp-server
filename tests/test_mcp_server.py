@@ -12,7 +12,7 @@ from fake_portal import OTHER_TOKEN, TOKEN, FakePortal
 from portal.client import PortalAuthError, PortalClient, PortalSettings
 
 SPEC = {
-    "title": "ZZ TEST kit", "category_id": 15, "sell": 100, "cost": 20, "minimum": 70,
+    "title": "ZZ TEST kit", "category_id": 15, "compounding_type": "503A", "sell": 100, "cost": 20, "minimum": 70,
     "components": [{"product_id": 1661, "quantity": 2}, {"product_id": 1127, "quantity": 1}],
 }
 
@@ -374,13 +374,14 @@ def test_draft_lifecycle_from_draft_to_created_bundle():
         identity = {"draft_id": draft["draft_id"]}
         assert draft["version"] == 1 and draft["valid"] and draft["status"] == "DRAFT"
         assert draft["environment"] == "development"
-        assert {w["code"] for w in draft["warnings"]} == {"storage_instruction_missing", "vial_count_not_set"}
+        assert {w["code"] for w in draft["warnings"]} == {"storage_instruction_missing", "state_restricted"}
         assert "validation_hash" not in str(draft)  # the hash stays on the server
         assert "version 1" in draft["next_step"]
         assert await h.call("get_bundle_draft", identity) == draft
 
         updated = await h.call("update_bundle_draft", {**identity, "version": 1, "bundle": {**SPEC, "vial_count": 2, "storage_instruction_id": 3}})
-        assert updated["version"] == 2 and updated["warnings"] == [] and updated["bundle"]["vial_count"] == 2
+        assert updated["version"] == 2 and updated["bundle"]["vial_count"] == 2
+        assert [w["code"] for w in updated["warnings"]] == ["state_restricted"]  # the one warning nothing can clear
 
         with pytest.raises(ToolError, match="version mismatch"):
             await h.call("update_bundle_draft", {**identity, "version": 1, "bundle": SPEC})
@@ -404,6 +405,106 @@ def test_draft_lifecycle_from_draft_to_created_bundle():
         assert (await h.call("get_bundle_draft", identity))["status"] == "CREATED"
         with pytest.raises(ToolError, match="already created"):
             await h.call("update_bundle_draft", {**identity, "version": 2, "bundle": SPEC})
+
+    run(check())
+
+
+@pytest.mark.parametrize("bundle_type,other", [("503B", "503A"), ("503A", "503B")])
+def test_a_bundle_takes_products_of_its_own_type_and_supplies_only(bundle_type, other):
+    async def check():
+        h = Harness()
+        wanted = {**SPEC, "compounding_type": bundle_type}  # 1661 is a drug, 1127 is a supply (alcohol swabs)
+        h.portal.catalog[1661]["compounding_type"] = other
+        h.portal.catalog[1127]["compounding_type"] = other  # a supply is allowed whatever its flag says
+        draft = await h.call("create_bundle_draft", {"bundle": wanted})
+        assert draft["valid"] is False
+        assert [(e["field"], e["code"]) for e in draft["errors"]] == [("components.0", f"component_not_{bundle_type.lower()}")]
+
+        h.portal.catalog[1661]["compounding_type"] = bundle_type
+        fixed = await h.call("update_bundle_draft", {"draft_id": draft["draft_id"], "version": 1, "bundle": wanted})
+        assert fixed["valid"] is True and fixed["summary"]["compounding_type"] == bundle_type
+        created = await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": 2})
+        assert created["bundle"]["compounding_type"] == bundle_type
+
+    run(check())
+
+
+def test_a_bundle_with_no_answer_is_503b_and_still_checked():
+    async def check():
+        h = Harness()
+        unanswered = {key: value for key, value in SPEC.items() if key != "compounding_type"}
+        refused = await h.call("create_bundle_draft", {"bundle": unanswered})  # 1661 is 503A
+        assert [e["code"] for e in refused["errors"]] == ["component_not_503b"]
+
+        h.portal.catalog[1661]["compounding_type"] = "503B"
+        draft = await h.call("create_bundle_draft", {"bundle": unanswered})
+        assert draft["valid"] is True and draft["summary"]["compounding_type"] == "503B"
+        assert "compounding_type_not_set" in {w["code"] for w in draft["warnings"]}
+
+    run(check())
+
+
+def test_the_user_is_told_a_new_bundle_is_blocked_in_california():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        warning = next(w for w in draft["warnings"] if w["code"] == "state_restricted")
+        assert "California" in warning["message"] and draft["summary"]["restricted_states"] == ["CA"]
+
+        created = await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": 1})
+        assert created["bundle"]["restricted_states"] == ["CA"]
+        found = await h.call("get_bundle", {"product_id": created["product_id"]})
+        assert "CA" in str(found)
+
+    run(check())
+
+
+@pytest.mark.parametrize("given,expected", [({}, 2), ({"vial_count": 0}, 0), ({"vial_count": 5}, 5)])
+def test_vials_are_counted_unless_the_user_gives_a_number(given, expected):
+    async def check():
+        h = Harness()  # SPEC holds sterile 1661 (the vial) and 1127, a supply
+        spec = {key: value for key, value in SPEC.items() if key != "vial_count"}
+        draft = await h.call("create_bundle_draft", {"bundle": {**spec, **given}})
+        assert draft["valid"] and draft["summary"]["vial_count"] == expected
+
+    run(check())
+
+
+def test_a_portal_without_the_new_rules_cannot_create_a_bundle():
+    async def check():
+        h = Harness()
+        h.portal.reports_rules = False
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        assert draft["valid"] is False and [e["code"] for e in draft["errors"]] == ["portal_out_of_date"]
+        with pytest.raises(ToolError, match="validation errors"):
+            await h.call("confirm_bundle", {"draft_id": draft["draft_id"], "version": 1})
+        assert h.creates() == [] and h.portal.created == []
+
+    run(check())
+
+
+def test_a_portal_rolled_back_after_review_creates_nothing():
+    async def check():
+        h = Harness()
+        draft = await h.call("create_bundle_draft", {"bundle": SPEC})
+        identity = {"draft_id": draft["draft_id"]}
+        h.portal.reports_rules = False
+        with pytest.raises(ToolError, match="no longer passes validation"):
+            await h.call("confirm_bundle", {**identity, "version": 1})
+        updated = await h.call("get_bundle_draft", identity)
+        assert updated["version"] == 2 and updated["valid"] is False
+        assert h.portal.created == []
+
+    run(check())
+
+
+def test_lookups_show_503a_or_503b_and_supplies():
+    async def check():
+        h = Harness()
+        h.portal.catalog[1661]["compounding_type"] = "503B"
+        products = {p["product_id"]: p for p in (await h.call("list_products", {"limit": 50}))["products"]}
+        assert (products[1661]["compounding_type"], products[1661]["is_supply"]) == ("503B", False)
+        assert (products[1127]["compounding_type"], products[1127]["is_supply"]) == ("503A", True)
 
     run(check())
 
@@ -511,7 +612,7 @@ def test_portal_outage_is_a_clear_tool_error():
 
 
 @pytest.mark.parametrize("bundle", [
-    {**SPEC, "components": []}, {**SPEC, "title": " "}, {**SPEC, "category_id": 0}, {**SPEC, "vial_count": 0},
+    {**SPEC, "components": []}, {**SPEC, "title": " "}, {**SPEC, "category_id": 0}, {**SPEC, "vial_count": -1},
 ])
 def test_invalid_shapes_never_reach_the_portal(bundle):
     async def check():

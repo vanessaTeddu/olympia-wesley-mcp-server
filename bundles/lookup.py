@@ -26,6 +26,8 @@ class Candidate(BaseModel):
     cold_ship: bool
     controlled: int
     sell: str | float | None
+    compounding_type: str = ""
+    is_supply: bool = False
 
 
 class LookupResult(BaseModel):

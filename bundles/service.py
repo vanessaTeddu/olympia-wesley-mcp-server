@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from bundles.draft import BundleDraft, BundleSpec, ConfirmedBundle
-from portal.client import PortalClient, PortalError, ValidationResult, validation_from_refusal
+from portal.client import PortalClient, PortalError, ValidationResult, require_current_rules, validation_from_refusal
 
 MAX_DRAFTS = 1000  # oldest are dropped first, so a long-running process cannot grow without limit
 
@@ -92,6 +92,7 @@ class BundleService:
         result = validation_from_refusal(error)
         if result is None:
             return error
+        result = require_current_rules(result)
         version = stored.draft.version + 1
         self._remember(draft_id, self._view(draft_id, version, spec, result, duplicates=stored.draft.duplicates), stored.owner, result)
         what = "changed since it was reviewed" if result.valid else "no longer passes validation"
@@ -101,6 +102,7 @@ class BundleService:
         )
 
     def _view(self, draft_id: UUID, version: int, spec: BundleSpec, result: ValidationResult, duplicates=None) -> BundleDraft:
+        result = require_current_rules(result)
         valid = result.valid and result.validation_hash is not None
         next_step = (
             f"Show the user the summary and warnings. Only after they explicitly approve version {version}, call confirm_bundle with it."

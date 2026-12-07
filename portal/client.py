@@ -66,6 +66,8 @@ class PortalProduct(_Model):
     cold_ship: bool = False
     kit_component_only: bool = False
     sell: str | float | None = None
+    compounding_type: str = ""  # "503A" or "503B"; empty from a portal that does not send it yet
+    is_supply: bool = False
 
 
 class ProductPage(_Model):
@@ -144,6 +146,8 @@ class BundleDetail(BaseModel):
     sell: str | float | None = None
     cost: str | float | None = None
     assigned_accounts: int | None = None
+    compounding_type: str | None = None
+    restricted_states: list[str] | None = None  # None: the portal did not say, which is not "no restrictions"
     components: list[BundleComponent] = []
 
 
@@ -218,6 +222,24 @@ def validation_from_refusal(error: PortalError) -> "ValidationResult | None":
     if error.code == "validation_failed":
         return ValidationResult(valid=False, errors=details.get("errors", []), warnings=details.get("warnings", []))
     return None
+
+
+# A current portal reports these for every bundle it would save. An older one accepts the same request but saves it as
+# 503A with no state blocked, which is not what the user is told.
+RULE_FIELDS = ("compounding_type", "restricted_states")
+
+
+def require_current_rules(result: ValidationResult) -> ValidationResult:
+    """The same result, or a refusal when a portal that does not apply these rules called the bundle valid."""
+    if not result.valid or all(field in (result.summary or {}) for field in RULE_FIELDS):
+        return result
+    error = {
+        "field": "portal",
+        "code": "portal_out_of_date",
+        "message": "This portal has not been updated for the 503A/503B and California rules, so the bundle cannot be "
+        "created. Editing the draft will not help: the portal has to be updated.",
+    }
+    return result.model_copy(update={"valid": False, "validation_hash": None, "errors": [*result.errors, error]})
 
 
 def idempotency_key(validation_hash: str) -> str:

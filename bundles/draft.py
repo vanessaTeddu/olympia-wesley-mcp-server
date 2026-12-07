@@ -24,13 +24,24 @@ class BundleSpec(BaseModel):
     title: NonBlankText
     category_id: Annotated[int, Field(strict=True, gt=0, description="An id from get_bundle_options.")]
     components: Annotated[list[DraftComponent], Field(min_length=1)]
+    compounding_type: Literal["503A", "503B"] | None = Field(
+        None,
+        description="503A or 503B, as the user said. Ask them; if they do not answer, leave it out and it is saved "
+        "as 503B. Never guess it from the products. A bundle takes only products of its own type, plus supplies.",
+    )
     sell: Money | None = Field(None, description="Price. Saved as 0 when omitted.")
     cost: Money | None = Field(None, description="Cost. Saved as 0 when omitted.")
     minimum: Money | None = Field(None, description="Minimum price. Saved as 0 when omitted; never worked out automatically.")
-    dispense_size: NonBlankText | None = Field(None, description="Free text. Saved as '1 Kit' when omitted.")
-    concentration: NonBlankText | None = Field(None, description="Free text. Saved empty when omitted.")
-    vial_count: Annotated[int, Field(strict=True, ge=1, le=100)] | None = Field(
-        None, description="Whole number of vials that ship. Saved as 1 when omitted."
+    dispense_size: NonBlankText | None = Field(
+        None, description="Free text. Leave it out unless the user gives it: the portal fills it from the components."
+    )
+    concentration: NonBlankText | None = Field(
+        None, description="Free text. Leave it out unless the user gives it: the portal fills it from the components."
+    )
+    vial_count: Annotated[int, Field(strict=True, ge=0, le=100)] | None = Field(
+        None,
+        description="Whole number of vials that ship, 0 if none. Leave it out unless the user gives it: the portal "
+        "counts the vials in the components.",
     )
     storage_instruction_id: Annotated[int, Field(strict=True, gt=0)] | None = Field(
         None, description="An id from get_bundle_options. Needed in practice when any component ships cold."
@@ -47,6 +58,7 @@ class BundleSpec(BaseModel):
             "sell": self.sell, "cost": self.cost, "minimum": self.minimum,
             "dispense_size": self.dispense_size, "concentration": self.concentration,
             "vial_count": self.vial_count, "storage_instruction": self.storage_instruction_id,
+            "compounding_type": self.compounding_type,
         }
         body.update({key: value for key, value in optional.items() if value is not None})
         return body
