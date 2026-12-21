@@ -6,6 +6,7 @@ The token is validated before it is sent and never appears in an error message.
 """
 
 import hashlib
+import json
 import os
 import re
 from datetime import date, datetime
@@ -13,7 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 # The portal issues 64 hex characters. Checking the shape also keeps odd characters out of the header.
 TOKEN_PATTERN = re.compile(r"[a-f0-9]{64}")
@@ -163,6 +164,123 @@ class LoginResult(_Model):
     access_token: str
     expires_in: int
     user: dict[str, Any]
+
+
+# ---- reports
+
+
+class Reseller(_Model):
+    id: int
+    name: str
+    clinic: str = ""
+    username: str = ""
+
+
+class ResellerList(_Model):
+    items: list[Reseller]
+    total: int
+
+
+class ReportTotals(_Model):
+    sold: float
+    cost: float
+    difference: float
+
+
+class CommissionReport(_Model):
+    """Summary of the Reseller Commission Report. The rows stay in the portal, in the Excel file at download_path."""
+
+    reseller: Reseller
+    from_date: date = Field(validation_alias="from")
+    to_date: date = Field(validation_alias="to")
+    row_count: int
+    totals: ReportTotals | None = None  # None: the portal does not show this user the totals
+    download_path: str
+
+
+class PayoutRules(_Model):
+    default_rate_pct: float
+    product_rates: list[dict[str, Any]] = Field(default_factory=list)
+    excluded_categories: list[str] = Field(default_factory=list)
+
+
+class PayoutSummary(_Model):
+    lines: int
+    products: int
+    excluded_lines: int
+    excluded_products: list[str] = Field(default_factory=list)
+
+
+class PayoutTotals(_Model):
+    sold: float
+    excluded: float
+    commissionable: float
+    commission: float
+
+
+class CategoryTotal(_Model):
+    category: str
+    excluded: bool
+    products: int
+    sold: float | None = None
+
+
+class RateGroup(_Model):
+    rate_pct: float
+    products: int
+    sold: float | None = None
+    commission: float | None = None
+
+
+class RateOverride(_Model):
+    match: str
+    rate_pct: float
+    products: list[str] = Field(default_factory=list)
+    excluded_products: list[str] = Field(default_factory=list)
+
+
+class RulesSource(_Model):
+    type: Literal["saved", "one_off"]
+    version: int | None = None
+    saved_by: int | None = None
+    saved_at: str | None = None
+
+
+class SavedRates(_Model):
+    """A saved commission rule set as the portal returns it. version is None when nothing is saved yet."""
+
+    version: int | None = None
+    default_rate_pct: float | None = None
+    product_rates: list[dict[str, Any]] = Field(default_factory=list)
+    saved_by: int | None = None
+    saved_at: str | None = None
+    note: str | None = None
+
+
+class CommissionRules(SavedRates):
+    reseller: Reseller
+    always_excluded: list[str] = Field(default_factory=list)
+
+
+class CommissionPayout(_Model):
+    """Commission worked out by the portal from the Reseller Commission Report. The lines stay in the Excel file."""
+
+    reseller: Reseller
+    from_date: date = Field(validation_alias="from")
+    to_date: date = Field(validation_alias="to")
+    rules: PayoutRules
+    rules_source: RulesSource
+    summary: PayoutSummary
+    totals: PayoutTotals | None = None  # None: the portal does not show this user the totals
+    by_category: list[CategoryTotal] = Field(default_factory=list)
+    rate_groups: list[RateGroup] = Field(default_factory=list)
+    overrides: list[RateOverride] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    download_path: str
+
+
+# A large reseller takes the portal two queries per physician, so a report is given longer than other calls.
+REPORT_TIMEOUT_SECONDS = 120.0
 
 
 # ---- settings
@@ -343,6 +461,86 @@ class PortalClient:
             raise PortalError("invalid_input", "product_id must be a positive whole number")
         return await self._request("GET", f"/mcp/bundles/{product_id}", token)
 
+    # -- reports (the portal reads these from its report replica)
+
+    async def list_resellers(self, token: str, *, q: str | None = None) -> ResellerList:
+        """Every active reseller this user may run a report for. Not paged."""
+        return ResellerList.model_validate(await self._request("GET", "/mcp/resellers", token, params=_params(q=q)))
+
+    async def commission_report(self, token: str, reseller_id: int, from_date: date, to_date: date) -> CommissionReport:
+        params = {"reseller_id": reseller_id, "from": from_date.isoformat(), "to": to_date.isoformat()}
+        data = await self._request(
+            "GET", "/mcp/reports/reseller-commission", token, params=params, timeout=REPORT_TIMEOUT_SECONDS
+        )
+        report = CommissionReport.model_validate(data)
+        # The path is appended to the portal address and shown to the user, so it must stay on that portal.
+        if not report.download_path.startswith("/reports/"):
+            raise PortalUnavailable("bad_response", "The portal did not give a report download path.", status=200)
+        return report
+
+    async def commission_rules(self, token: str, reseller_id: int) -> CommissionRules:
+        data = await self._request("GET", "/mcp/reports/commission-rules", token, params={"reseller_id": reseller_id})
+        return CommissionRules.model_validate(data)
+
+    async def save_commission_rules(
+        self,
+        token: str,
+        reseller_id: int,
+        expected_version: int,
+        default_rate_pct: str,
+        product_rates: list[dict[str, Any]],
+        note: str | None,
+    ) -> SavedRates:
+        """Save the next version of a reseller's rules. Raises PortalError rules_changed (details: the current
+        rules) if the saved version is no longer expected_version."""
+        body: dict[str, Any] = {
+            "reseller_id": reseller_id,
+            "expected_version": expected_version,
+            "default_rate_pct": default_rate_pct,
+            "product_rates": product_rates,
+        }
+        if note:
+            body["note"] = note
+        return SavedRates.model_validate(await self._request("POST", "/mcp/reports/commission-rules", token, json=body))
+
+    async def commission_payout(
+        self,
+        token: str,
+        reseller_id: int,
+        from_date: date,
+        to_date: date,
+        *,
+        rules_version: int | None = None,
+        default_rate_pct: str | None = None,
+        product_rates: list[dict[str, Any]] | None = None,
+        extra_excluded_categories: list[str] | None = None,
+    ) -> CommissionPayout:
+        """The portal works the commission out, from saved rules (rules_version) or from rates for this run only.
+
+        Rates travel as text and JSON; the portal checks every one. A stale rules_version is PortalError
+        rules_changed (details: the current rules).
+        """
+        params: dict[str, Any] = {"reseller_id": reseller_id, "from": from_date.isoformat(), "to": to_date.isoformat()}
+        if rules_version is not None:
+            params["rules_version"] = rules_version
+        if default_rate_pct is not None:
+            params["default_rate_pct"] = default_rate_pct
+        if product_rates:
+            params["product_rates"] = json.dumps(product_rates, separators=(",", ":"))
+        if extra_excluded_categories:
+            params["extra_excluded_categories"] = json.dumps(extra_excluded_categories, separators=(",", ":"))
+        data = await self._request(
+            "GET", "/mcp/reports/reseller-commission-payout", token, params=params, timeout=REPORT_TIMEOUT_SECONDS
+        )
+        payout = CommissionPayout.model_validate(data)
+        if not payout.download_path.startswith("/reports/"):
+            raise PortalUnavailable("bad_response", "The portal did not give a report download path.", status=200)
+        return payout
+
+    def page_url(self, path: str) -> str:
+        """The address of a portal page, for the user to open in their browser."""
+        return self._settings.base_url + path
+
     # -- bundles
 
     async def validate_bundle(self, token: str, bundle: dict[str, Any]) -> ValidationResult:
@@ -372,6 +570,7 @@ class PortalClient:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         request_headers = {"Accept": "application/json", **(headers or {})}
         if token is not None:
@@ -380,7 +579,10 @@ class PortalClient:
             request_headers["Authorization"] = f"Bearer {token}"
 
         try:
-            response = await self._http.request(method, path, params=params, json=json, headers=request_headers)
+            response = await self._http.request(
+                method, path, params=params, json=json, headers=request_headers,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
+            )
         except httpx.HTTPError as error:
             # The error text names the host or the failure, never the request headers.
             raise PortalUnavailable("portal_unreachable", f"Could not reach the portal ({type(error).__name__}).") from error

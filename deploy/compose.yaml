@@ -17,6 +17,7 @@ services:
       MCP_AUTH: ${MCP_AUTH:-oauth}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:?Set MCP_PUBLIC_URL in the settings file}
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_EXTRA_REDIRECTS: ${MCP_EXTRA_REDIRECTS:-}
     # Only this machine can reach the port; the Cloudflare tunnel forwards public traffic to it.
     ports:
       - "127.0.0.1:${HOST_PORT:?Set HOST_PORT in the settings file}:8000"

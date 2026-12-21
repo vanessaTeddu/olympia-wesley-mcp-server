@@ -44,6 +44,7 @@ def test_tool_discovery_and_structured_results():
         assert {tool.name for tool in tools} == {
             "get_bundle_options", "resolve_products", "list_products", "list_bundles", "get_bundle",
             "create_bundle_draft", "get_bundle_draft", "update_bundle_draft", "confirm_bundle",
+            "list_resellers", "get_commission_report", "calculate_commission", "get_commission_rules", "save_commission_rules",
         }
         assert all(tool.output_schema is not None for tool in tools)
         # The context argument is injected by the server, never asked of the model.

@@ -15,6 +15,7 @@ process and expect everyone to sign in again after a restart.
 """
 
 import hashlib
+import logging
 import re
 import secrets
 import time
@@ -42,6 +43,8 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from bundle_app.sessions import RateLimiter
 from portal.client import PortalAuthError, PortalClient, PortalError, PortalUnavailable
+
+log = logging.getLogger(__name__)
 
 # Claude's callback for connectors added on claude.ai (also used by Claude Desktop and mobile).
 CLAUDE_REDIRECTS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")
@@ -75,19 +78,24 @@ class _PendingLogin:
     expires_at: float
 
 
-def allowed_redirect(uri: str) -> bool:
-    """Claude's or ChatGPT's own callback, or a program on the person's own computer (Claude Code listens on localhost)."""
+def allowed_redirect(uri: str, extra: tuple[str, ...] = ()) -> bool:
+    """Claude's or ChatGPT's own callback, a program on the person's own computer (Claude Code listens on localhost),
+    or one of the exact addresses this deployment lists in MCP_EXTRA_REDIRECTS (a company's own Open WebUI)."""
     parts = urlsplit(uri)
     local = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
     chatgpt = uri == CHATGPT_REDIRECT or CHATGPT_CALLBACK.fullmatch(uri) is not None
-    return uri in CLAUDE_REDIRECTS or chatgpt or local
+    return uri in CLAUDE_REDIRECTS or uri in extra or chatgpt or local
 
 
 class PortalOAuthProvider:
-    def __init__(self, portal: PortalClient, public_url: str, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, portal: PortalClient, public_url: str, clock: Callable[[], float] = time.time,
+        extra_redirects: tuple[str, ...] = (),
+    ) -> None:
         self._portal = portal
         self._public_url = public_url.rstrip("/")
         self._clock = clock
+        self._extra_redirects = extra_redirects
         self._clients: dict[str, OAuthClientInformationFull] = {}
         self._pending: dict[str, _PendingLogin] = {}
         self._codes: dict[str, PortalCode] = {}
@@ -103,7 +111,8 @@ class PortalOAuthProvider:
         # Without this check anyone could register their own site and use our real login page to phish:
         # the person would sign in here and the code would go to that site.
         for uri in client_info.redirect_uris or []:
-            if not allowed_redirect(str(uri)):
+            if not allowed_redirect(str(uri), self._extra_redirects):
+                log.warning("Refused a sign-in registration: redirect URI not allowed: %r", str(uri)[:300])
                 raise RegistrationError("invalid_redirect_uri", f"Redirect URI not allowed: {uri}")
         self._clients[client_info.client_id] = client_info
         _trim(self._clients)

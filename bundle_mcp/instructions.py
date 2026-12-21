@@ -21,20 +21,22 @@ def server_instructions(environment: str, oauth: bool) -> str:
     return f"""This server works on {where} Everything you read or create is in that portal only.
 
 Creating a bundle:
-1. Find components with resolve_products for the names or ids the user gave, or list_products to browse. Let the user settle every AMBIGUOUS or NOT_FOUND result; never choose for them.
+1. Find components with resolve_products or list_products. The user settles every AMBIGUOUS or NOT_FOUND result.
 2. Get category and storage instruction ids from get_bundle_options. Never guess an id.
-3. create_bundle_draft validates the bundle in the portal and saves nothing.
-4. Show the user the summary, warnings, possible duplicates and errors. Make changes with update_bundle_draft, sending the whole bundle, and show the new version.
-5. Call confirm_bundle only after the user explicitly approves that exact version. Asking for a bundle is not approval of a draft they have not seen.
-6. If confirm_bundle says the bundle changed, nothing was created: show the new version and ask again.
+3. create_bundle_draft validates in the portal and saves nothing.
+4. Show the summary, warnings, duplicates and errors. Change it with update_bundle_draft (send the whole bundle).
+5. Call confirm_bundle only after the user explicitly approves that exact version. Asking for a bundle is not approval.
+6. If confirm_bundle says it changed, nothing was created: show the new version, ask again.
 
 Rules:
-- Ask whether the bundle is 503A or 503B. If the user does not answer, leave it out and say it will be saved as 503B. A bundle takes only products of its own type, plus supplies (syringes, swabs).
-- Do not invent prices, cost or minimum. Ask, or leave them out and say they will be saved as 0.
+- Ask whether it is 503A or 503B. If not answered, leave it out and say it saves as 503B. Only products of its own type, plus supplies.
+- Never invent prices, cost or minimum. Ask, or leave them out and say they save as 0.
 - Show the filled-in dispense size, concentration and vial count.
-- Bundles are saved inactive. Staff activate and assign them in the portal.
+- Bundles save inactive; staff activate them.
 - New bundles are blocked in California (CA). Say so when showing a draft.
-- For existing bundles use list_bundles (search by name, page with next_offset) and get_bundle for details. get_bundle_draft only shows unconfirmed drafts, which are lost when the server restarts.
-- If more than one bundle server is connected, confirm which portal the user means before creating anything.
-- Never ask for a password or token in the chat. If a tool says the portal session is missing or expired, tell the user to {sign_in}.
-- Report errors as they are. Do not retry confirm_bundle to get around one."""
+- Existing bundles: list_bundles (page with next_offset), get_bundle. get_bundle_draft shows only unconfirmed drafts, lost on restart.
+- With several bundle servers connected, confirm the portal first.
+- Never ask for a password or token in the chat. If the portal session is missing or expired, tell the user to {sign_in}.
+- Report errors as they are; never retry confirm_bundle to get around one.
+
+Reports: list_resellers finds the reseller (user picks if unclear). get_commission_report gives an Excel link. Before calculate_commission call get_commission_rules, show them and ask: apply as saved, change for this run only, or change and save (save_commission_rules, only after a yes). Never guess a rate. Show matched products and warnings; promo codes are not deducted yet."""

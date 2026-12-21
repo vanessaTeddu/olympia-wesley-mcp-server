@@ -24,11 +24,11 @@ OPTIONS_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"n
 class Flow:
     """A server in OAuth mode wired to the fake portal, driven the way Claude drives it."""
 
-    def __init__(self, portal=None):
+    def __init__(self, portal=None, extra_redirects=()):
         self.portal = portal or FakePortal()
         http = httpx.AsyncClient(base_url="https://portal.test", transport=self.portal.transport())
         client = PortalClient(PortalSettings(base_url="https://portal.test", environment="development"), http=http)
-        self.server = create_server(client, "development", public_url=BASE)
+        self.server = create_server(client, "development", public_url=BASE, extra_redirects=extra_redirects)
         app = self.server.streamable_http_app(stateless_http=True, json_response=True)
         self.http = TestClient(app, base_url=BASE, follow_redirects=False)
 
@@ -186,6 +186,44 @@ def test_only_claude_chatgpt_or_local_programs_can_register(uri, allowed):
         assert (flow.register(uri).status_code == 201) is allowed
 
 
+OPEN_WEBUI = "https://chat.example.com/oauth/clients/mcp:bundles-dev/callback"
+
+
+@pytest.mark.parametrize("uri,allowed", [
+    (OPEN_WEBUI, True),
+    # only that exact address: not another connection, host, scheme, path or extra part
+    ("https://chat.example.com/oauth/clients/mcp:other/callback", False),
+    ("https://chat.example.com/oauth/clients/mcp:bundles-dev/callback/", False),
+    ("https://chat.example.com/oauth/clients/mcp:bundles-dev/callback?next=https://evil.example", False),
+    ("http://chat.example.com/oauth/clients/mcp:bundles-dev/callback", False),
+    ("https://chat.example.com.evil.example/oauth/clients/mcp:bundles-dev/callback", False),
+    ("https://evil.example/oauth/clients/mcp:bundles-dev/callback", False),
+    # the built-in ones still work
+    (CLAUDE, True),
+    ("https://evil.example/callback", False),
+])
+def test_a_listed_open_webui_address_can_register_but_nothing_like_it(uri, allowed):
+    with Flow(extra_redirects=(OPEN_WEBUI,)) as flow:
+        assert (flow.register(uri).status_code == 201) is allowed
+
+
+def test_without_the_setting_open_webui_is_refused():
+    with Flow() as flow:
+        assert flow.register(OPEN_WEBUI).status_code == 400
+
+
+def test_the_browser_goes_back_to_open_webui_after_signing_in():
+    with Flow(extra_redirects=(OPEN_WEBUI,)) as flow:
+        client_id = flow.register(OPEN_WEBUI).json()["client_id"]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 43).digest()).rstrip(b"=").decode()
+        login_url = flow.http.get("/authorize", params={
+            "response_type": "code", "client_id": client_id, "redirect_uri": OPEN_WEBUI, "code_challenge": challenge,
+            "code_challenge_method": "S256", "state": "s",
+        }).headers["location"]
+        page = flow.http.get(urlsplit(login_url).path + "?" + urlsplit(login_url).query)
+        assert "https://chat.example.com" in page.headers["content-security-policy"]
+
+
 @pytest.mark.parametrize("redirect_uri,origin", [
     (CLAUDE, "https://claude.ai"),
     ("http://localhost:54397/callback", "http://localhost:54397"),  # Claude Code
@@ -268,6 +306,40 @@ def test_bad_sign_in_settings_stop_the_server(monkeypatch, env):
         monkeypatch.setenv(name, value)
     with pytest.raises(SystemExit):
         server_module._public_url()
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("", ()),
+    ("  ", ()),
+    (OPEN_WEBUI, (OPEN_WEBUI,)),
+    (f" {OPEN_WEBUI} , https://chat.example.com/oauth/clients/mcp:bundles/callback ,{OPEN_WEBUI}",
+     (OPEN_WEBUI, "https://chat.example.com/oauth/clients/mcp:bundles/callback")),
+])
+def test_extra_redirects_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("MCP_EXTRA_REDIRECTS", value)
+    assert server_module._extra_redirects() == expected
+
+
+@pytest.mark.parametrize("value", [
+    "http://chat.example.com/oauth/clients/mcp:bundles-dev/callback",   # not https
+    "https://chat.example.com",                                         # no path
+    "https://chat.example.com/",
+    "https://*.example.com/oauth/callback",                             # wildcard
+    "https://chat.example.com/oauth/*",
+    "https://chat.example.com/callback?x=1",                            # query
+    "https://chat.example.com/callback#x",                              # fragment
+    "https://user:pw@chat.example.com/callback",                        # credentials in the address
+    "chat.example.com/callback",                                        # no scheme
+])
+def test_bad_extra_redirects_stop_the_server(monkeypatch, value):
+    monkeypatch.setenv("MCP_EXTRA_REDIRECTS", value)
+    with pytest.raises(SystemExit):
+        server_module._extra_redirects()
+
+
+def test_no_extra_redirects_when_the_setting_is_missing(monkeypatch):
+    monkeypatch.delenv("MCP_EXTRA_REDIRECTS", raising=False)
+    assert server_module._extra_redirects() == ()
 
 
 # -- hostnames the server accepts
