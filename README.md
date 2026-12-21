@@ -11,7 +11,7 @@ One server process talks to one portal. Run one container per environment (devel
 | `PORTAL_ENV` | `development`, `staging` or `production`. Shown in every draft and result. |
 | `PORTAL_BASE_URL` | The portal address, for example `https://portal.example.com`. Plain `http://` is accepted only for localhost. |
 
-Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=/path/ca.pem`, `PORTAL_TIMEOUT_SECONDS` (default 20), `MCP_ALLOWED_HOSTS` (gateway hostnames the server accepts besides loopback, comma separated), `MCP_AUTH` and `MCP_PUBLIC_URL` (sign-in mode, see Authentication).
+Optional: `PORTAL_VERIFY_TLS=false` (refused for production), `PORTAL_CA_BUNDLE=/path/ca.pem`, `PORTAL_TIMEOUT_SECONDS` (default 20), `MCP_ALLOWED_HOSTS` (gateway hostnames the server accepts besides loopback, comma separated), `MCP_EXTRA_REDIRECTS` (extra exact sign-in return addresses, see Authentication), `MCP_AUTH` and `MCP_PUBLIC_URL` (sign-in mode, see Authentication).
 
 ## Tools
 
@@ -61,6 +61,7 @@ The server has two sign-in modes, chosen with `MCP_AUTH`. Either way every tool 
 **`MCP_AUTH=oauth`, for Claude connectors.** People click Connect in Claude and sign in on this server's own login page (`/login`) with their portal username and password. The server exchanges them for a portal token with `POST /mcp/auth/login`, keeps that token, and gives Claude a different random access token that points to it. Set `MCP_PUBLIC_URL` to the address people's browsers reach the server at, without a path: `https://` in general, `http://` only for localhost. The OAuth endpoints are `/register` (dynamic client registration), `/authorize` and `/token`; Claude finds them through `/.well-known/oauth-protected-resource/mcp`.
 
 - Only Claude's own callback (`https://claude.ai/api/mcp/auth_callback`), ChatGPT's (`https://chatgpt.com/connector/oauth/<id>` or `https://chatgpt.com/connector_platform_oauth_redirect`) and programs on the person's own computer (`http://localhost`, for Claude Code) can register, so the login page cannot be used to phish for another site.
+- A company's own Open WebUI can be added with `MCP_EXTRA_REDIRECTS`: exact `https://` addresses, comma separated, no wildcards. Open WebUI's address is `<WebUI URL>/oauth/clients/mcp:<Connection ID>/callback`, for example `https://chat.example.com/oauth/clients/mcp:bundles-dev/callback`. List one address per environment and only an Open WebUI your company runs, because it holds each person's access to this server. In Open WebUI the admin adds the connection under Settings → Integrations → Tools → Connectors (type MCP, auth OAuth 2.1) with that Connection ID, then clicks Register Client and Save, and again after every restart of this server.
 - To connect from ChatGPT: turn on developer mode (Settings → Apps → Advanced settings), then at chatgpt.com/plugins choose **+** → **Add custom MCP server**, enter the server URL ending in `/mcp`, and pick **OAuth** with no client ID or secret. ChatGPT uses the tools and the server instructions; it does not show MCP prompts or resources.
 - Access lasts as long as the portal token (about 8 hours). There are no refresh tokens, because the portal cannot renew a token without the password; Claude asks the person to sign in again.
 - Sign-in attempts are limited to 20 per 10 minutes per address before they reach the portal. Login links last 10 minutes and work once; codes last 5 minutes and work once.
@@ -186,3 +187,31 @@ Ask for a product lookup without naming a tool. A new `tools/call` entry shows t
 | Published host address and port | `127.0.0.1:8000` in the example | Change the host side of `-p`. For example, `-p 127.0.0.1:8001:8000` publishes port 8001 while the container still uses port 8000. |
 | External HTTPS address and port | Set by your dev gateway | Configure the gateway and use its full URL ending in `/mcp` when registering the server in Codex. |
 
+## Commission reports
+
+`list_resellers` shows the resellers the signed-in user may report on, and `get_commission_report` returns the row count, the totals and a link to the Excel file in the portal. Both are read only. The portal runs the report on its read replica (a `development` portal with no `mcp_server` database group uses its own database), so this server holds no database credentials, and it needs a portal that has `/mcp/resellers` and `/mcp/reports/reseller-commission`.
+
+`calculate_commission` works out a reseller's commission on the same report: a percent of each line's Total $ Sold. The portal does the arithmetic in whole cents and checks every rule; the model only passes the numbers. Products in the categories OTC, Supplies, DrugZone Supplies and Third Party IV Supplies never earn commission, and a request can exclude more categories for one run but never fewer. It returns the totals, which products got which rate or none, warnings (a rate that matched nothing, a product with no category) and an Excel link whose second sheet records the rules used. Only administrators may run it. Promo code deductions are not done yet, and the tool says so. It needs a portal that has `/mcp/reports/reseller-commission-payout`.
+
+A reseller's rules (a default percent and some products with their own percent) are saved in the portal, one new version per change, never edited. Before every run the model must:
+
+1. Call `get_commission_rules` and show the user the saved rules and the always-excluded categories.
+2. Ask the user to choose: **apply as saved**, **change for this run only**, or **change and save**.
+3. For "as saved", call `calculate_commission` with `rules_version`. For "this run only", pass `default_rate_pct` (never guessed) and any `product_rates`; the Excel then says the rules were not saved. For "change and save", show the new rules, and only after a clear yes call `save_commission_rules` with the `expected_version` the user was shown, then run with the version it returns.
+
+`calculate_commission` takes `rules_version` or the one-off rates, never both. If someone saved newer rules since the user approved a version, the portal answers `409 rules_changed` and nothing runs or saves; the tool returns the current rules and the model must show them and ask again. Saving writes to the portal's primary database through `POST /mcp/reports/commission-rules` (administrators only, audit-logged); it needs the `reseller_commission_rules` table from the portal migration `20261218150000_reseller_commission_rules.php`.
+
+To use them from IRIS Chat (Open WebUI v0.13.5):
+
+1. Register the connection in Chat's admin screen (type MCP, id `bundles-dev`, URL `https://mcp-server-dev.olympia-wesley.ai/mcp`, auth OAuth 2.1, Register Client, Save). The id is part of the sign-in return address in `MCP_EXTRA_REDIRECTS`.
+2. Chat admin changes are lost at restart, so copy the entry's `info.oauth_client_info` (in the admin page's `/api/v1/configs/tool_servers` response) into the iris-chat `.env` as `BUNDLES_DEV_OAUTH_CLIENT_INFO`. Treat it as a secret. It is encrypted with `WEBUI_SECRET_KEY`, so it only works while that key stays the same.
+3. Add this entry to `TOOL_SERVER_CONNECTIONS` in the iris-chat `compose.yaml`. Without `oauth_client_info`, Chat loads no sign-in client at startup.
+
+```json
+{"type": "mcp", "url": "https://mcp-server-dev.olympia-wesley.ai/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
+ "config": {"enable": true, "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+ "info": {"id": "bundles-dev", "name": "Olympia portal (dev)", "description": "Bundles and commission reports",
+          "oauth_client_info": "${BUNDLES_DEV_OAUTH_CLIENT_INFO}"}}
+```
+
+This server keeps registrations in memory, so a redeploy forgets Chat's. Chat's code re-registers when it finds its client rejected at the next sign-in. None of this has been tried end to end.

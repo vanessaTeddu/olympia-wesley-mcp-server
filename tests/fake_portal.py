@@ -7,6 +7,8 @@ a validation hash over the summary, idempotent create) to exercise the server's 
 import hashlib
 import json
 from datetime import date
+from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -27,6 +29,11 @@ OPTIONS = {
     "units": [{"id": 4, "name": "KIT"}],
     "storage_instructions": [{"id": 3, "name": "Keep refrigerated"}],
 }
+RESELLERS = [
+    {"id": 41, "name": "Brian Wilbert", "clinic": "Wilbert Health", "username": "bwilbert"},
+    {"id": 42, "name": "Brian Wilson", "clinic": "Wilson Clinic", "username": "bwilson"},
+]
+ALWAYS_EXCLUDED = ["OTC", "Supplies", "DrugZone Supplies", "Third Party IV Supplies"]
 FIELDS = {"title", "category", "sell", "cost", "minimum", "dispense_size", "concentration", "vial_count", "storage_instruction", "compounding_type", "components"}
 
 
@@ -57,6 +64,10 @@ class FakePortal:
         self.bundle_dates = True  # False: an older portal that ignores the date filter and sends no created_at
         self.reports_rules = True  # False: an older portal whose summary has no 503A/503B or state restriction
         self.now = f"{date.today()} 10:00:00"  # created_at given to bundles created during the test
+        self.report_error: tuple[int, str] | None = None  # make both report endpoints fail with (status, code)
+        self.hide_totals = False  # the portal withholds totals from some users
+        self.download_path: str | None = None  # override the Excel path the portal answers with
+        self.saved_rules: dict[int, list[dict]] = {}  # reseller id -> every saved version, oldest first
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -76,6 +87,10 @@ class FakePortal:
         if path == "/mcp/auth/logout":
             self.revoked.add(token)
             return httpx.Response(204)
+        if path in ("/mcp/resellers", "/mcp/reports/reseller-commission", "/mcp/reports/reseller-commission-payout"):
+            return self._reports(request)
+        if path == "/mcp/reports/commission-rules":
+            return self._rules(request)
         if path == "/mcp/product-options":
             return _json(200, OPTIONS)
         if path == "/mcp/products":
@@ -92,6 +107,91 @@ class FakePortal:
             found = [c["bundle"] for c in self.created if c["bundle"]["product_id"] == int(path.rsplit("/", 1)[1])]
             return _json(200, found[0]) if found else _error(404, "not_found", "Bundle not found")
         return _json(404, {"status": False, "message": "Unknown method"})
+
+    def _reports(self, request: httpx.Request) -> httpx.Response:
+        if self.report_error:
+            status, code = self.report_error
+            return _error(status, code, f"report refused: {code}")
+        params = request.url.params
+        if request.url.path == "/mcp/resellers":
+            q = params.get("q", "").lower()
+            items = [r for r in RESELLERS if q in f"{r['name']} {r['clinic']} {r['username']}".lower()]
+            return _json(200, {"items": items, "total": len(items)})
+        found = [r for r in RESELLERS if str(r["id"]) == params["reseller_id"]]
+        if not found:
+            return _error(404, "not_found", "No active reseller has that ID")
+        if request.url.path == "/mcp/reports/reseller-commission-payout":
+            return self._payout(params, found[0])
+        path = f"/reports/commission_report/{params['reseller_id']}/{params['from']}/{params['to']}/xlsx"
+        return _json(200, {
+            "reseller": found[0], "from": params["from"], "to": params["to"], "row_count": 240,
+            "totals": None if self.hide_totals else {"sold": 1000.5, "cost": 1200.0, "difference": -199.5},
+            "download_path": self.download_path or path,
+        })
+
+    def _rules_body(self, reseller_id: int) -> dict:
+        history = self.saved_rules.get(reseller_id, [])
+        if not history:
+            return {"version": None, "default_rate_pct": None, "product_rates": [], "saved_by": None, "saved_at": None, "note": None}
+        return dict(history[-1])
+
+    def _rules(self, request: httpx.Request) -> httpx.Response:
+        if self.report_error:
+            status, code = self.report_error
+            return _error(status, code, f"report refused: {code}")
+        if request.method == "GET":
+            reseller_id = int(request.url.params["reseller_id"])
+            found = [r for r in RESELLERS if r["id"] == reseller_id]
+            if not found:
+                return _error(404, "not_found", "No active reseller has that ID")
+            return _json(200, {"reseller": found[0], "always_excluded": ALWAYS_EXCLUDED, **self._rules_body(reseller_id)})
+        body = json.loads(request.content)
+        reseller_id = body["reseller_id"]
+        current = self._rules_body(reseller_id)
+        if (current["version"] or 0) != body["expected_version"]:
+            return _error(409, "rules_changed", "The saved rules changed since you were shown them. Nothing was saved.", current)
+        saved = {
+            "version": body["expected_version"] + 1, "default_rate_pct": float(body["default_rate_pct"]),
+            "product_rates": body.get("product_rates", []), "saved_by": 7, "saved_at": "2026-12-18 15:02:11", "note": body.get("note"),
+        }
+        self.saved_rules.setdefault(reseller_id, []).append(saved)
+        return _json(201, saved)
+
+    def _payout(self, params: Any, reseller: dict) -> httpx.Response:
+        if "rules_version" in params:
+            current = self._rules_body(reseller["id"])
+            if current["version"] is None:
+                return _error(404, "not_found", "This reseller has no saved commission rules")
+            if current["version"] != int(params["rules_version"]):
+                return _error(409, "rules_changed", "The saved rules changed. Show the user the current rules and ask again.", current)
+            default_rate, rates, extra = current["default_rate_pct"], current["product_rates"], []
+            source = {"type": "saved", "version": current["version"], "saved_by": current["saved_by"], "saved_at": current["saved_at"]}
+            query = {"rules_version": current["version"]}
+        else:
+            if "default_rate_pct" not in params:
+                return _error(400, "invalid_input", "Give rules_version (saved rules) or default_rate_pct (rates for this run only)")
+            default_rate = float(params["default_rate_pct"])
+            rates = json.loads(params.get("product_rates", "[]"))
+            extra = json.loads(params.get("extra_excluded_categories", "[]"))
+            source = {"type": "one_off"}
+            query = {k: v for k, v in params.items() if k in ("default_rate_pct", "product_rates", "extra_excluded_categories")}
+        path = f"/reports/commission_report/{params['reseller_id']}/{params['from']}/{params['to']}/payout-xlsx"
+        return _json(200, {
+            "reseller": reseller, "from": params["from"], "to": params["to"],
+            "rules_source": source,
+            "rules": {
+                "default_rate_pct": default_rate,
+                "product_rates": [{"match": r["match"], "rate_pct": r["rate_pct"]} for r in rates],
+                "excluded_categories": [*ALWAYS_EXCLUDED, *extra],
+            },
+            "summary": {"lines": 240, "products": 30, "excluded_lines": 12, "excluded_products": ["SubQ Syringes"]},
+            "totals": None if self.hide_totals else {"sold": 1000.5, "excluded": 100.5, "commissionable": 900.0, "commission": 90.0},
+            "by_category": [{"category": "Supplies", "excluded": True, "products": 1, "sold": None if self.hide_totals else 100.5}],
+            "rate_groups": [{"rate_pct": default_rate, "products": 29, "sold": 900.0, "commission": 90.0}],
+            "overrides": [{"match": r["match"], "rate_pct": r["rate_pct"], "products": [r["match"]], "excluded_products": []} for r in rates],
+            "warnings": [],
+            "download_path": self.download_path or path + "?" + urlencode(query),
+        })
 
     def _login(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
