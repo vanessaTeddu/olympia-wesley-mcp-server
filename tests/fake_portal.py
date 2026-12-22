@@ -66,7 +66,12 @@ class FakePortal:
         self.now = f"{date.today()} 10:00:00"  # created_at given to bundles created during the test
         self.report_error: tuple[int, str] | None = None  # make both report endpoints fail with (status, code)
         self.hide_totals = False  # the portal withholds totals from some users
+        self.promo: dict | None = {  # None: an older portal that sends no promo block
+            "order_count": 3, "code_count": 2, "estimated_orders": 1, "total_discount": 50.25, "total_after_promo": 950.25,
+        }
         self.download_path: str | None = None  # override the Excel path the portal answers with
+        self.proposals: list[dict] = []  # waiting for an administrator; only approve() saves one
+        self.approve_path = "/reports/commission_rule_proposal/"
         self.saved_rules: dict[int, list[dict]] = {}  # reseller id -> every saved version, oldest first
 
     def transport(self) -> httpx.MockTransport:
@@ -91,6 +96,8 @@ class FakePortal:
             return self._reports(request)
         if path == "/mcp/reports/commission-rules":
             return self._rules(request)
+        if path == "/mcp/reports/commission-rules/proposals":
+            return self._propose(request)
         if path == "/mcp/product-options":
             return _json(200, OPTIONS)
         if path == "/mcp/products":
@@ -123,11 +130,15 @@ class FakePortal:
         if request.url.path == "/mcp/reports/reseller-commission-payout":
             return self._payout(params, found[0])
         path = f"/reports/commission_report/{params['reseller_id']}/{params['from']}/{params['to']}/xlsx"
-        return _json(200, {
+        body = {
             "reseller": found[0], "from": params["from"], "to": params["to"], "row_count": 240,
             "totals": None if self.hide_totals else {"sold": 1000.5, "cost": 1200.0, "difference": -199.5},
             "download_path": self.download_path or path,
-        })
+        }
+        if self.promo is not None:
+            # Like the portal: the counts always, the money only when this user may see totals.
+            body["promo"] = {**self.promo, "total_discount": None, "total_after_promo": None} if self.hide_totals else self.promo
+        return _json(200, body)
 
     def _rules_body(self, reseller_id: int) -> dict:
         history = self.saved_rules.get(reseller_id, [])
@@ -145,17 +156,30 @@ class FakePortal:
             if not found:
                 return _error(404, "not_found", "No active reseller has that ID")
             return _json(200, {"reseller": found[0], "always_excluded": ALWAYS_EXCLUDED, **self._rules_body(reseller_id)})
+        return _error(405, "method_not_allowed", "Rules are saved only from the approval page")
+
+    def _propose(self, request: httpx.Request) -> httpx.Response:
+        if self.report_error:
+            status, code = self.report_error
+            return _error(status, code, f"report refused: {code}")
         body = json.loads(request.content)
-        reseller_id = body["reseller_id"]
-        current = self._rules_body(reseller_id)
+        current = self._rules_body(body["reseller_id"])
         if (current["version"] or 0) != body["expected_version"]:
-            return _error(409, "rules_changed", "The saved rules changed since you were shown them. Nothing was saved.", current)
-        saved = {
-            "version": body["expected_version"] + 1, "default_rate_pct": float(body["default_rate_pct"]),
-            "product_rates": body.get("product_rates", []), "saved_by": 7, "saved_at": "2026-12-18 15:02:11", "note": body.get("note"),
-        }
-        self.saved_rules.setdefault(reseller_id, []).append(saved)
-        return _json(201, saved)
+            return _error(409, "rules_changed", "The saved rules changed since you were shown them. Nothing was proposed.", current)
+        self.proposals.append(body)
+        number = len(self.proposals)
+        return _json(201, {"proposal_id": number, "approve_url": f"{self.approve_path}{number}", "expires_at": "2026-12-23 15:02:11"})
+
+    def approve(self, proposal_id: int) -> None:
+        """What an administrator's click on the portal page does. Not reachable over HTTP with a token."""
+        body = self.proposals[proposal_id - 1]
+        history = self.saved_rules.setdefault(body["reseller_id"], [])
+        assert len(history) == body["expected_version"], "stale proposal"
+        history.append({
+            "version": len(history) + 1, "default_rate_pct": float(body["default_rate_pct"]),
+            "product_rates": body.get("product_rates", []), "saved_by": 7, "saved_at": "2026-12-22 15:02:11",
+            "note": body.get("note"),
+        })
 
     def _payout(self, params: Any, reseller: dict) -> httpx.Response:
         if "rules_version" in params:

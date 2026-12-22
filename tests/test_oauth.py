@@ -15,6 +15,7 @@ from bundle_mcp import server as server_module
 from bundle_mcp.server import create_server
 from fake_portal import OTHER_TOKEN, TOKEN, FakePortal
 from portal.client import PortalClient, PortalSettings
+from reports_mcp.server import create_server as create_reports_server
 
 BASE = "http://localhost:8000"
 CLAUDE = "https://claude.ai/api/mcp/auth_callback"
@@ -24,11 +25,11 @@ OPTIONS_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"n
 class Flow:
     """A server in OAuth mode wired to the fake portal, driven the way Claude drives it."""
 
-    def __init__(self, portal=None, extra_redirects=()):
+    def __init__(self, portal=None, extra_redirects=(), factory=create_server):
         self.portal = portal or FakePortal()
         http = httpx.AsyncClient(base_url="https://portal.test", transport=self.portal.transport())
         client = PortalClient(PortalSettings(base_url="https://portal.test", environment="development"), http=http)
-        self.server = create_server(client, "development", public_url=BASE, extra_redirects=extra_redirects)
+        self.server = factory(client, "development", public_url=BASE, extra_redirects=extra_redirects)
         app = self.server.streamable_http_app(stateless_http=True, json_response=True)
         self.http = TestClient(app, base_url=BASE, follow_redirects=False)
 
@@ -403,3 +404,29 @@ def test_text_from_outside_is_escaped_on_the_login_page():
         page = flow.http.get(flow.start(registered.json()["client_id"]))
         assert "<script>" not in page.text
         assert "&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; wants to create product bundles as you." in page.text
+
+
+REPORTS_OPEN_WEBUI = "https://chat.example.com/oauth/clients/mcp:reports-dev/callback"
+
+
+def test_the_reports_server_accepts_only_its_own_open_webui_address():
+    with Flow(extra_redirects=(REPORTS_OPEN_WEBUI,), factory=create_reports_server) as flow:
+        assert flow.register(REPORTS_OPEN_WEBUI).status_code == 201
+        assert flow.register(OPEN_WEBUI).status_code == 400  # the bundle server's address
+
+
+def test_the_bundle_server_accepts_only_its_own_open_webui_address():
+    with Flow(extra_redirects=(OPEN_WEBUI,)) as flow:
+        assert flow.register(OPEN_WEBUI).status_code == 201
+        assert flow.register(REPORTS_OPEN_WEBUI).status_code == 400  # the reports server's address
+
+
+@pytest.mark.parametrize("factory,purpose", [
+    (create_server, "create product bundles"),
+    (create_reports_server, "pull commission reports"),
+])
+def test_each_servers_sign_in_page_says_what_it_is_for(factory, purpose):
+    with Flow(factory=factory) as flow:
+        login_url = flow.start(flow.register().json()["client_id"])
+        page = flow.http.get(urlsplit(login_url).path + "?" + urlsplit(login_url).query)
+        assert f"wants to {purpose} as you." in page.text

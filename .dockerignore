@@ -14,3 +14,6 @@
 !bundle_mcp/**/*.py
 !bundle_mcp/templates/*.html
 !bundle_mcp/static/*.css
+!mcp_common.py
+!reports_mcp/
+!reports_mcp/**/*.py

@@ -14,6 +14,7 @@ The portal cannot renew a token without the password, so there are no refresh to
 process and expect everyone to sign in again after a restart.
 """
 
+import functools
 import hashlib
 import logging
 import re
@@ -284,19 +285,25 @@ def _security_headers(form_action: str) -> dict[str, str]:
 
 
 def _page(
-    environment: str, request_id: str, pending: tuple[str, str] | None, message: str = "", status: int = 200
+    environment: str, request_id: str, pending: tuple[str, str] | None, message: str = "", status: int = 200,
+    purpose: str = "create product bundles",
 ) -> HTMLResponse:
     """The login page. With `pending` (who is asking, and where the browser goes back to) it shows the form;
-    without it, only the message."""
+    without it, only the message. `purpose` completes the sentence "<app> wants to ... as you"."""
     asking, return_origin = pending if pending else (None, None)
     body = _templates.get_template("login.html").render(
-        environment=environment, request_id=request_id, asking=asking, message=message, assets=ASSET_URLS
+        environment=environment, request_id=request_id, asking=asking, message=message, assets=ASSET_URLS,
+        purpose=purpose,
     )
     form_action = f"'self' {return_origin}" if return_origin else "'self'"
     return HTMLResponse(body, status_code=status, headers=_security_headers(form_action))
 
 
-def add_login_page(server: Any, provider: PortalOAuthProvider, environment: str) -> None:
+def add_login_page(
+    server: Any, provider: PortalOAuthProvider, environment: str, purpose: str = "create product bundles"
+) -> None:
+    render = functools.partial(_page, purpose=purpose)
+
     @server.custom_route("/login.css", methods=["GET"])
     async def login_css(request: Request) -> Response:
         return Response(_LOGIN_CSS, media_type="text/css", headers={"Cache-Control": "public, max-age=3600"})
@@ -315,25 +322,25 @@ def add_login_page(server: Any, provider: PortalOAuthProvider, environment: str)
             request_id = request.query_params.get("request", "")
             pending = provider.pending_login(request_id)
             if pending is None:
-                return _page(environment, "", None, EXPIRED, 400)
-            return _page(environment, request_id, pending)
+                return render(environment, "", None, EXPIRED, 400)
+            return render(environment, request_id, pending)
 
         form = await request.form()
         request_id = str(form.get("request", ""))
         pending = provider.pending_login(request_id)
         if pending is None:
-            return _page(environment, "", None, EXPIRED, 400)
+            return render(environment, "", None, EXPIRED, 400)
         address = request.client.host if request.client else "unknown"
         if not provider.login_limiter.allow(address):
-            return _page(environment, request_id, pending, "Too many sign-in attempts. Try again later.", 429)
+            return render(environment, request_id, pending, "Too many sign-in attempts. Try again later.", 429)
         try:
             target = await provider.complete_login(request_id, str(form.get("username", "")), str(form.get("password", "")))
         except PortalAuthError:
-            return _page(environment, request_id, pending, "Wrong username or password.", 401)
+            return render(environment, request_id, pending, "Wrong username or password.", 401)
         except AuthorizeError as error:
-            return _page(environment, "", None, error.error_description or EXPIRED, 400)
+            return render(environment, "", None, error.error_description or EXPIRED, 400)
         except PortalUnavailable:
-            return _page(environment, request_id, pending, "The portal could not be reached. Try again.", 502)
+            return render(environment, request_id, pending, "The portal could not be reached. Try again.", 502)
         except PortalError as error:  # for example a locked account; the portal's message is meant for people
-            return _page(environment, request_id, pending, error.message, 400)
+            return render(environment, request_id, pending, error.message, 400)
         return RedirectResponse(target, status_code=302)
