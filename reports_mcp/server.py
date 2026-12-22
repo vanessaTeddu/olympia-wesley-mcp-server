@@ -265,8 +265,8 @@ def create_server(
     ) -> CommissionResult:
         """Work out a reseller's commission on the Reseller Commission Report. Reads only.
 
-        Commission is a percent of each line's Total $ Sold. OTC, Supplies, DrugZone Supplies and Third Party IV Supplies products earn
-        none, always. Give EITHER rules_version (the saved rules the user approved) OR default_rate_pct, with
+        Commission is a percent of each line's Total $ Sold. Products in the always-excluded categories (set in the
+        portal; get_commission_rules lists them) earn none. Give EITHER rules_version (the saved rules the user approved) OR default_rate_pct, with
         optional product_rates and extra_excluded_categories, for this run only. Never both. Promo codes are NOT
         taken off yet. Gives totals, which products got which rate or none, warnings, and an Excel link.
         """
