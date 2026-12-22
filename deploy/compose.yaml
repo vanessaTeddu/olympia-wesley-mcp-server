@@ -1,4 +1,4 @@
-# One MCP server for one portal environment.
+# Two MCP servers for one portal environment: the bundle builder (mcp) and the commission reports (reports).
 # The values come from one settings file per environment (deploy/<env>.env).
 # Start one with: ./deploy/up.sh <development|staging|production>
 
@@ -32,6 +32,35 @@ services:
       start_period: 10s
       retries: 3
 
-# Keeps the MCP traffic log when the container is replaced. It holds bundle details: restrict access.
+  # Commission reports: the same image and portal, started with its own command, port, public address and sign-in return address.
+  reports:
+    image: product-bundle-builder:${PORTAL_ENV}
+    pull_policy: never # use the image built for mcp above; never download one
+    command: ["python", "-m", "reports_mcp.server"]
+    container_name: reports-${PORTAL_ENV}
+    environment:
+      PORTAL_ENV: ${PORTAL_ENV}
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:?Set PORTAL_BASE_URL in the settings file}
+      MCP_AUTH: ${MCP_AUTH:-oauth}
+      MCP_PUBLIC_URL: ${REPORTS_PUBLIC_URL:?Set REPORTS_PUBLIC_URL in the settings file}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_EXTRA_REDIRECTS: ${REPORTS_EXTRA_REDIRECTS:-}
+    ports:
+      - "127.0.0.1:${REPORTS_HOST_PORT:?Set REPORTS_HOST_PORT in the settings file}:8000"
+    restart: unless-stopped
+    volumes:
+      - reports_logs:/app/logs
+    depends_on:
+      mcp:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+# Keep each server's MCP traffic log when its container is replaced. They hold portal details: restrict access.
 volumes:
   logs:
+  reports_logs:

@@ -37,6 +37,4 @@ Rules:
 - Existing bundles: list_bundles (page with next_offset), get_bundle. get_bundle_draft shows only unconfirmed drafts, lost on restart.
 - With several bundle servers connected, confirm the portal first.
 - Never ask for a password or token in the chat. If the portal session is missing or expired, tell the user to {sign_in}.
-- Report errors as they are; never retry confirm_bundle to get around one.
-
-Reports: list_resellers finds the reseller (user picks if unclear). get_commission_report gives an Excel link. Before calculate_commission call get_commission_rules, show them and ask: apply as saved, change for this run only, or change and save (save_commission_rules, only after a yes). Never guess a rate. Show matched products and warnings; promo codes are not deducted yet."""
+- Report errors as they are; never retry confirm_bundle to get around one."""

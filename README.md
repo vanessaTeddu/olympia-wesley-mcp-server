@@ -2,6 +2,15 @@
 
 This MCP server lets a client look up products in the Dr. Script portal, build a product bundle as a reviewed draft, and create the approved version in the portal as an **inactive** product. It talks to the portal's `/mcp/*` REST API as the person who is using it, so every bundle is attributed to a real portal user.
 
+This repository holds **two MCP servers**, built into one image and run as two containers:
+
+| Server | Package | What it does | Tools |
+| --- | --- | --- | --- |
+| Bundle builder | `bundle_mcp` | Looks up products and builds product bundles. | 9 (listed below) |
+| Reports | `reports_mcp` | Reseller commission reports and commission calculation. See [Commission reports](#commission-reports). | 5 |
+
+Code both use (sign-in settings, the traffic log, failure messages, how a server starts) lives in `mcp_common.py`. Each server has its own tools, instructions, port, public address and sign-in return address, so a chat app connects to each one separately. The rest of this page is about the bundle builder unless a section says otherwise.
+
 ## Environments
 
 One server process talks to one portal. Run one container per environment (development, staging, production) and register each as its own MCP server, so a bundle cannot be created in the wrong place by mistake. Two settings are required and there are no defaults:
@@ -124,25 +133,27 @@ The tests use an in-memory stand-in for the portal (`tests/fake_portal.py`) and 
 
 ## Deploy
 
-Each environment's settings live in `deploy/`, one file per environment, and `deploy/compose.yaml` describes the container. To build and start (or update) one environment:
+Each environment's settings live in `deploy/`, one file per environment, and `deploy/compose.yaml` describes the two containers (`bundles-<env>` and `reports-<env>`, started from the same image). To build and start (or update) one environment:
 
 ```bash
 ./deploy/up.sh staging
 ```
 
-The script builds the image from this checkout, replaces the container `bundles-<env>`, waits until it accepts connections, and prints the two startup lines to check: the portal environment and the sign-in address.
+The script builds the image from this checkout, replaces both containers, waits until they accept connections, and prints the two startup lines of each to check: the portal environment and the sign-in address. The reports container starts after the bundle container, because it reuses the image the bundle container builds.
 
-| Settings file | Portal | Public address | Local port |
-| --- | --- | --- | --- |
-| `deploy/development.env` | `vt.olympia-development.com` | `https://mcp-server-dev.olympia-wesley.ai` | 8012 |
-| `deploy/staging.env` | `qa.olympia-development.com` | `https://mcp-server-staging.olympia-wesley.ai` | 8013 |
-| `deploy/production.env` | `olympiapharmacy.drscriptportal.com` | `https://mcp-server.olympia-wesley.ai` (run only on the company server) | 8014 |
+| Settings file | Portal | Bundle builder: public address | Port | Reports: public address | Port |
+| --- | --- | --- | --- | --- | --- |
+| `deploy/development.env` | `vt.olympia-development.com` | `https://mcp-server-dev.olympia-wesley.ai` | 8012 | `https://mcp-reports-dev.olympia-wesley.ai` | 8022 |
+| `deploy/staging.env` | `qa.olympia-development.com` | `https://mcp-server-staging.olympia-wesley.ai` | 8013 | `https://mcp-reports-qa.olympia-wesley.ai` | 8023 |
+| `deploy/production.env` | `olympiapharmacy.drscriptportal.com` | `https://mcp-server.olympia-wesley.ai` (run only on the company server) | 8014 | `https://mcp-reports.olympia-wesley.ai` (same) | 8024 |
+
+The reports settings are `REPORTS_HOST_PORT`, `REPORTS_PUBLIC_URL` and `REPORTS_EXTRA_REDIRECTS` (the reports server's own `MCP_EXTRA_REDIRECTS`). The reports hostnames are not created yet: each needs its own Cloudflare tunnel route. `tests/test_deploy_files.py` fails if an environment lacks a setting, two servers share a port or address, or the Dockerfile copies a file that `.dockerignore` blocks (it lists what the build may see, so a new top-level file or folder must be added there).
 
 - The settings files hold addresses only. Never put passwords or tokens in them.
-- The port is published on `127.0.0.1` only. Point the environment's Cloudflare tunnel route at `http://localhost:<port>` on the same machine.
+- The ports are published on `127.0.0.1` only. Point each server's Cloudflare tunnel route at `http://localhost:<its port>` on the same machine.
 - Containers restart on their own after a crash or reboot (`unless-stopped`). A restart or redeploy signs everyone out, because sign-ins live in memory.
-- The MCP traffic log is kept in the volume `bundles-<env>_logs` across redeploys.
-- Useful commands: `docker logs -f bundles-<env>`, and `docker compose --env-file deploy/<env>.env -f deploy/compose.yaml down` to stop one environment.
+- Each server keeps its MCP traffic log in its own volume (`bundles-<env>_logs` and `bundles-<env>_reports_logs`) across redeploys. The reports log holds report results, so restrict access to it.
+- Useful commands: `docker logs -f bundles-<env>` (or `reports-<env>`), and `docker compose --env-file deploy/<env>.env -f deploy/compose.yaml down` to stop one environment.
 
 ## Run the MCP server
 
@@ -155,7 +166,7 @@ docker run -d --name bundles-staging \
   -p 127.0.0.1:8001:8000 product-bundle-builder:dev
 ```
 
-Use another name, port and `PORTAL_ENV` for each environment (for example 8000 for development and 8002 for production). `docker logs -f <name>` shows startup, which prints the environment and portal host. The server listens at `http://127.0.0.1:<port>/mcp` over Streamable HTTP.
+Use another name, port and `PORTAL_ENV` for each environment (for example 8000 for development and 8002 for production). To run the reports server from the same image, add `python -m reports_mcp.server` to the end of the `docker run` command (and use its own name and port). `docker logs -f <name>` shows startup, which prints the environment and portal host. The server listens at `http://127.0.0.1:<port>/mcp` over Streamable HTTP.
 
 Register it in Codex with the token taken from an environment variable:
 
@@ -189,7 +200,19 @@ Ask for a product lookup without naming a tool. A new `tools/call` entry shows t
 
 ## Commission reports
 
+These five tools belong to the **reports server** (`reports_mcp`), not the bundle builder. Connect it as its own server (for example `reports-dev`); it has the same environment settings, sign-in modes and `MCP_EXTRA_REDIRECTS` rules as the bundle builder. People sign in to each server separately, and the login page says what it is for ("wants to pull commission reports as you"). Its instructions (`reports_mcp/instructions.py`) are checked by `tests/test_reports_server.py`.
+
+| Tool | What it does |
+| --- | --- |
+| `list_resellers` | Finds the reseller the user means. |
+| `get_commission_report` | Row count, totals, promo discounts and an Excel link. |
+| `get_commission_rules` | The saved rules and the always-excluded categories. |
+| `propose_commission_rules` | Records new rules for an administrator to approve in the portal. Saves nothing. |
+| `calculate_commission` | The commission, by category and product, with warnings and an Excel link. |
+
 `list_resellers` shows the resellers the signed-in user may report on, and `get_commission_report` returns the row count, the totals and a link to the Excel file in the portal. Both are read only. The portal runs the report on its read replica (a `development` portal with no `mcp_server` database group uses its own database), so this server holds no database credentials, and it needs a portal that has `/mcp/resellers` and `/mcp/reports/reseller-commission`.
+
+When the portal sends it, `get_commission_report` also returns a `promo` summary: how many orders used a promo code, how many codes, the total discount, the total after promo, and how many orders are estimated (a code's rules changed after the order, so the per-line split is approximate). The money values follow the same rule as the totals: they are empty for users who may not see totals. A portal that sends no `promo` still works; the field is just empty. Commission is still worked out on Total $ Sold; it does not deduct promos yet.
 
 `calculate_commission` works out a reseller's commission on the same report: a percent of each line's Total $ Sold. The portal does the arithmetic in whole cents and checks every rule; the model only passes the numbers. Products in the categories OTC, Supplies, DrugZone Supplies and Third Party IV Supplies never earn commission, and a request can exclude more categories for one run but never fewer. It returns the totals, which products got which rate or none, warnings (a rate that matched nothing, a product with no category) and an Excel link whose second sheet records the rules used. Only administrators may run it. Promo code deductions are not done yet, and the tool says so. It needs a portal that has `/mcp/reports/reseller-commission-payout`.
 
@@ -197,21 +220,21 @@ A reseller's rules (a default percent and some products with their own percent) 
 
 1. Call `get_commission_rules` and show the user the saved rules and the always-excluded categories.
 2. Ask the user to choose: **apply as saved**, **change for this run only**, or **change and save**.
-3. For "as saved", call `calculate_commission` with `rules_version`. For "this run only", pass `default_rate_pct` (never guessed) and any `product_rates`; the Excel then says the rules were not saved. For "change and save", show the new rules, and only after a clear yes call `save_commission_rules` with the `expected_version` the user was shown, then run with the version it returns.
+3. For "as saved", call `calculate_commission` with `rules_version`. For "this run only", pass `default_rate_pct` (never guessed) and any `product_rates`; the Excel then says the rules were not saved. For "change and save", show the new rules, and only after a clear yes call `propose_commission_rules` with the `expected_version` the user was shown and give them the approval link. Once an administrator has approved it, `get_commission_rules` shows the new version; run with that.
 
-`calculate_commission` takes `rules_version` or the one-off rates, never both. If someone saved newer rules since the user approved a version, the portal answers `409 rules_changed` and nothing runs or saves; the tool returns the current rules and the model must show them and ask again. Saving writes to the portal's primary database through `POST /mcp/reports/commission-rules` (administrators only, audit-logged); it needs the `reseller_commission_rules` table from the portal migration `20261218150000_reseller_commission_rules.php`.
+`calculate_commission` takes `rules_version` or the one-off rates, never both. If someone saved newer rules since the user approved a version, the portal answers `409 rules_changed` and nothing runs or saves; the tool returns the current rules and the model must show them and ask again. No MCP token can save rules. `POST /mcp/reports/commission-rules/proposals` only records a proposal (administrators only, audit-logged, expires after 24 hours). An administrator saves it by clicking Approve on the portal page `/reports/commission_rule_proposal/{id}` while signed in to the portal; a proposal made against older rules is refused. This needs the portal migrations `20261218150000_reseller_commission_rules.php` and `20261222092820_reseller_commission_rule_proposals.php`.
 
 To use them from IRIS Chat (Open WebUI v0.13.5):
 
-1. Register the connection in Chat's admin screen (type MCP, id `bundles-dev`, URL `https://mcp-server-dev.olympia-wesley.ai/mcp`, auth OAuth 2.1, Register Client, Save). The id is part of the sign-in return address in `MCP_EXTRA_REDIRECTS`.
-2. Chat admin changes are lost at restart, so copy the entry's `info.oauth_client_info` (in the admin page's `/api/v1/configs/tool_servers` response) into the iris-chat `.env` as `BUNDLES_DEV_OAUTH_CLIENT_INFO`. Treat it as a secret. It is encrypted with `WEBUI_SECRET_KEY`, so it only works while that key stays the same.
+1. Register the connection in Chat's admin screen (type MCP, id `reports-dev`, URL `https://mcp-reports-dev.olympia-wesley.ai/mcp`, auth OAuth 2.1, Register Client, Save). The id is part of the sign-in return address in `REPORTS_EXTRA_REDIRECTS` (`https://chat.olympia-wesley.ai/oauth/clients/mcp:reports-dev/callback` in `deploy/development.env`). Use `reports-mcp-qa` and `reports-prod` for the other environments, and add their addresses to the matching settings file first.
+2. Chat admin changes are lost at restart, so copy the entry's `info.oauth_client_info` (in the admin page's `/api/v1/configs/tool_servers` response) into the iris-chat `.env` as `REPORTS_DEV_OAUTH_CLIENT_INFO`. Treat it as a secret. It is encrypted with `WEBUI_SECRET_KEY`, so it only works while that key stays the same.
 3. Add this entry to `TOOL_SERVER_CONNECTIONS` in the iris-chat `compose.yaml`. Without `oauth_client_info`, Chat loads no sign-in client at startup.
 
 ```json
-{"type": "mcp", "url": "https://mcp-server-dev.olympia-wesley.ai/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
+{"type": "mcp", "url": "https://mcp-reports-dev.olympia-wesley.ai/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
  "config": {"enable": true, "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
- "info": {"id": "bundles-dev", "name": "Olympia portal (dev)", "description": "Bundles and commission reports",
-          "oauth_client_info": "${BUNDLES_DEV_OAUTH_CLIENT_INFO}"}}
+ "info": {"id": "reports-dev", "name": "Olympia reports (dev)", "description": "Commission reports",
+          "oauth_client_info": "${REPORTS_DEV_OAUTH_CLIENT_INFO}"}}
 ```
 
 This server keeps registrations in memory, so a redeploy forgets Chat's. Chat's code re-registers when it finds its client rejected at the next sign-in. None of this has been tried end to end.

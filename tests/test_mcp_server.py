@@ -20,12 +20,12 @@ SPEC = {
 class Harness:
     """A server wired to the fake portal. `token` is the caller's token, changeable between calls."""
 
-    def __init__(self, transport=None, environment="development"):
+    def __init__(self, transport=None, environment="development", factory=create_server):
         self.portal = FakePortal()
         self.token = TOKEN
         http = httpx.AsyncClient(base_url="https://portal.test", transport=transport or self.portal.transport())
         client = PortalClient(PortalSettings(base_url="https://portal.test", environment=environment), http=http)
-        self.server = create_server(client, environment, token_for=lambda ctx: self.token)
+        self.server = factory(client, environment, token_for=lambda ctx: self.token)
 
     async def call(self, name, args=None):
         return (await self.server.call_tool(name, args or {})).structured_content
@@ -44,7 +44,6 @@ def test_tool_discovery_and_structured_results():
         assert {tool.name for tool in tools} == {
             "get_bundle_options", "resolve_products", "list_products", "list_bundles", "get_bundle",
             "create_bundle_draft", "get_bundle_draft", "update_bundle_draft", "confirm_bundle",
-            "list_resellers", "get_commission_report", "calculate_commission", "get_commission_rules", "save_commission_rules",
         }
         assert all(tool.output_schema is not None for tool in tools)
         # The context argument is injected by the server, never asked of the model.

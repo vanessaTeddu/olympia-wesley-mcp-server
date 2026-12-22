@@ -187,6 +187,17 @@ class ReportTotals(_Model):
     difference: float
 
 
+class PromoSummary(_Model):
+    """Promo discounts on the orders in a commission report. The money is None when the portal does not show this
+    user totals; the counts are always sent."""
+
+    order_count: int
+    code_count: int
+    estimated_orders: int = 0  # orders whose per-line split is approximate
+    total_discount: float | None = None
+    total_after_promo: float | None = None
+
+
 class CommissionReport(_Model):
     """Summary of the Reseller Commission Report. The rows stay in the portal, in the Excel file at download_path."""
 
@@ -195,6 +206,7 @@ class CommissionReport(_Model):
     to_date: date = Field(validation_alias="to")
     row_count: int
     totals: ReportTotals | None = None  # None: the portal does not show this user the totals
+    promo: PromoSummary | None = None  # None: an older portal, or no promo data
     download_path: str
 
 
@@ -260,6 +272,14 @@ class SavedRates(_Model):
 class CommissionRules(SavedRates):
     reseller: Reseller
     always_excluded: list[str] = Field(default_factory=list)
+
+
+class RuleProposal(_Model):
+    """Rules recorded in the portal and waiting for an administrator to approve them there. Nothing is saved yet."""
+
+    proposal_id: int
+    approve_url: str
+    expires_at: str
 
 
 class CommissionPayout(_Model):
@@ -482,7 +502,7 @@ class PortalClient:
         data = await self._request("GET", "/mcp/reports/commission-rules", token, params={"reseller_id": reseller_id})
         return CommissionRules.model_validate(data)
 
-    async def save_commission_rules(
+    async def propose_commission_rules(
         self,
         token: str,
         reseller_id: int,
@@ -490,9 +510,9 @@ class PortalClient:
         default_rate_pct: str,
         product_rates: list[dict[str, Any]],
         note: str | None,
-    ) -> SavedRates:
-        """Save the next version of a reseller's rules. Raises PortalError rules_changed (details: the current
-        rules) if the saved version is no longer expected_version."""
+    ) -> RuleProposal:
+        """Record rules for an administrator to approve in the portal. Saves nothing. Raises PortalError rules_changed
+        (details: the current rules) if the saved version is no longer expected_version."""
         body: dict[str, Any] = {
             "reseller_id": reseller_id,
             "expected_version": expected_version,
@@ -501,7 +521,13 @@ class PortalClient:
         }
         if note:
             body["note"] = note
-        return SavedRates.model_validate(await self._request("POST", "/mcp/reports/commission-rules", token, json=body))
+        proposal = RuleProposal.model_validate(
+            await self._request("POST", "/mcp/reports/commission-rules/proposals", token, json=body)
+        )
+        # As with report downloads, the path is shown to the user, so it must stay on that portal.
+        if not proposal.approve_url.startswith("/reports/"):
+            raise PortalUnavailable("bad_response", "The portal did not give an approval page path.", status=201)
+        return proposal
 
     async def commission_payout(
         self,

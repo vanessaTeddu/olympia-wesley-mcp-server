@@ -26,13 +26,6 @@ def test_every_tool_is_named_in_the_instructions():
     assert named - tools == set(), "the instructions name tools that do not exist"
 
 
-def test_instructions_tell_the_model_to_ask_before_applying_commission_rules():
-    text = " ".join(make_server().instructions.split())
-    assert "call get_commission_rules" in text
-    assert "apply as saved, change for this run only, or change and save" in text
-    assert "only after a yes" in text
-
-
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 @pytest.mark.parametrize("oauth", [True, False])
 def test_instructions_stay_short_enough_for_every_client(environment, oauth):
