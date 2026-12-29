@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILES = sorted((ROOT / "deploy").glob("*.env"))
 REQUIRED = ("PORTAL_ENV", "PORTAL_BASE_URL", "MCP_PUBLIC_URL", "HOST_PORT",
-            "REPORTS_PUBLIC_URL", "REPORTS_HOST_PORT")
+            "REPORTS_PUBLIC_URL", "REPORTS_HOST_PORT", "ALERTS_PUBLIC_URL", "ALERTS_HOST_PORT")
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -34,7 +34,7 @@ def test_everything_the_dockerfile_copies_is_let_through_by_dockerignore():
 
 def test_every_copied_folder_lets_its_python_files_through():
     ignore = (ROOT / ".dockerignore").read_text().splitlines()
-    for folder in ("bundle_mcp", "bundle_app", "bundles", "client", "portal", "reports_mcp"):
+    for folder in ("bundle_mcp", "bundle_app", "bundles", "client", "portal", "reports_mcp", "alerts_mcp"):
         assert f"!{folder}/**/*.py" in ignore, f"{folder} python files are not let through by .dockerignore"
 
 
@@ -45,15 +45,16 @@ def test_each_settings_file_has_every_variable_compose_needs(path):
 
 def test_each_environment_has_its_own_ports_and_addresses():
     envs = [read_env(path) for path in ENV_FILES]
-    ports = [value for env in envs for value in (env["HOST_PORT"], env["REPORTS_HOST_PORT"])]
+    ports = [value for env in envs for value in (env["HOST_PORT"], env["REPORTS_HOST_PORT"], env["ALERTS_HOST_PORT"])]
     assert len(ports) == len(set(ports)), "two servers share a host port"
-    addresses = [env[key].rstrip("/") for env in envs for key in ("MCP_PUBLIC_URL", "REPORTS_PUBLIC_URL")]
+    addresses = [env[key].rstrip("/") for env in envs for key in ("MCP_PUBLIC_URL", "REPORTS_PUBLIC_URL", "ALERTS_PUBLIC_URL")]
     assert len(addresses) == len(set(addresses)), "two servers share a public address"
 
 
 @pytest.mark.parametrize("path", ENV_FILES, ids=lambda p: p.stem)
 def test_sign_in_return_addresses_match_each_server(path):
     env = read_env(path)
-    for key, connection in (("MCP_EXTRA_REDIRECTS", "bundles"), ("REPORTS_EXTRA_REDIRECTS", "reports")):
+    for key, connection in (("MCP_EXTRA_REDIRECTS", "bundles"), ("REPORTS_EXTRA_REDIRECTS", "reports"),
+                            ("ALERTS_EXTRA_REDIRECTS", "alerts")):
         for address in filter(None, env.get(key, "").split(",")):
             assert f"/oauth/clients/mcp:{connection}-" in address, f"{key} in {path.name} is for the wrong server"

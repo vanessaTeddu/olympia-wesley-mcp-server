@@ -16,6 +16,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from portal.alerts.portal import PortalAlerts
+from portal.alerts.si import SiAlerts
+
 # The portal issues 64 hex characters. Checking the shape also keeps odd characters out of the header.
 TOKEN_PATTERN = re.compile(r"[a-f0-9]{64}")
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -398,6 +401,8 @@ class PortalClient:
             verify=settings.verify,
             follow_redirects=False,
         )
+        self.si = SiAlerts(self._request)
+        self.alerts = PortalAlerts(self._request)
 
     async def aclose(self) -> None:
         await self._http.aclose()

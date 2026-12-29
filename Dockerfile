@@ -21,6 +21,7 @@ COPY client ./client
 COPY portal ./portal
 COPY mcp_common.py ./mcp_common.py
 COPY reports_mcp ./reports_mcp
+COPY alerts_mcp ./alerts_mcp
 
 USER 10001:10001
 EXPOSE 8000 8100
