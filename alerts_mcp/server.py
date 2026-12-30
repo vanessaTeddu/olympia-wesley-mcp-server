@@ -330,10 +330,11 @@ def create_server(
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def portal_stuck_print_jobs(ctx: Context) -> PortalStuckPrintJobsResponse:
-        """List jobs unassigned after one hour, unfinished for over 45 minutes, and queues with jobs pending
-        over two hours. Check the printer and print page. For unassigned_job (no queue), escalate to David
-        with the print job id and related type and typeID. Total counts individual job rows plus queue
-        summaries. Sum waiting_count across queues for pending jobs.
+        """List three independent findings: unassigned_job (no queue after one hour),
+        unfinished_job (unfinished over 45 minutes), or waiting_queue (jobs pending over two hours).
+        Check the printer and print page. Escalate to David only for unassigned_job.
+        Include the print job id and related type and typeID. Queue age alone never triggers escalation.
+        Total counts individual job rows plus queue summaries. Sum waiting_count across queues for pending jobs.
         """
         try:
             return await portal.alerts.stuck_print_jobs(token_for(ctx))

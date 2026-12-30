@@ -174,6 +174,9 @@ def test_shared_alert_instructions():
     tools = asyncio.run(server.list_tools())
     assert set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", instructions)) == {tool.name for tool in tools}
     assert "Never guess contact details" in instructions
+    assert "Only recommend actions explicitly authorized for this finding" in instructions
+    assert "No backup listed? Say so and stop." in instructions
+    assert "Never suggest undocumented alternatives, even as examples" in instructions
     assert "Base findings only on tool results and user-provided facts" in instructions
     assert "Keep possible risks distinct from confirmed impact" in instructions
     assert "Use placeholders for missing values" in instructions
@@ -194,7 +197,10 @@ def test_portal_guidance_is_visible_in_tool_discovery():
     guidance = {
         "portal_missing_ups_label": ("last label error", "without saving an error", "Ignore UPS Gold", "New Shipment first", "Re-Queue the print job only"),
         "portal_possible_reprint": ("print_fetch_updated_date", "presc_status", "order_status", "requested a reprint", "stop the second print"),
-        "portal_stuck_print_jobs": ("printer and print page", "unassigned_job", "David"),
+        "portal_stuck_print_jobs": (
+            "printer and print page", "Escalate to David only for unassigned_job",
+            "Queue age alone never triggers escalation",
+        ),
         "portal_paid_orders_in_created": ("Confirm payment first", "David", "status correction"),
         "portal_pending_vendor_orders": ("vendor_driver", "confirm directly with DrugZone", "processing"),
         "portal_migrations_lock": ("David immediately", "lock_id", "take the site down"),
