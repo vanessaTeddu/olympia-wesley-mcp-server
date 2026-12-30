@@ -17,3 +17,5 @@
 !mcp_common.py
 !reports_mcp/
 !reports_mcp/**/*.py
+!portal_mcp/
+!portal_mcp/**/*.py

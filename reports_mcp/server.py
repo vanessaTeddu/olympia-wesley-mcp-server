@@ -1,6 +1,7 @@
 """Expose commission reports over MCP Streamable HTTP, backed by one portal environment."""
 
 import logging
+from collections.abc import Callable
 from datetime import date
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -146,7 +147,15 @@ def create_server(
     if provider is not None:
         add_login_page(server, provider, environment, purpose="pull commission reports")
     log_in_again = "Reconnect the connector to sign in again." if provider else "Log in again to get a new token."
-    failure = make_failure(environment, log_in_again)
+    add_report_tools(server, portal, environment, token_for, make_failure(environment, log_in_again))
+    return server
+
+
+def add_report_tools(
+    server: MCPServer, portal: PortalClient, environment: str, token_for: TokenProvider,
+    failure: Callable[[Exception], ToolError],
+) -> None:
+    """The five commission report tools."""
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def list_resellers(
@@ -309,8 +318,6 @@ def create_server(
             )
         except (PortalError, ValueError) as error:
             raise failure(error) from error
-
-    return server
 
 
 def main() -> None:

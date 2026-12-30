@@ -1,6 +1,7 @@
 """Expose product lookup and bundle drafts over MCP Streamable HTTP, backed by one portal environment."""
 
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -81,7 +82,6 @@ def create_server(
     and the server keeps their portal token. extra_redirects are further exact sign-in return addresses to accept
     besides Claude's, ChatGPT's and localhost.
     """
-    service = BundleService(portal, environment)
     oauth: dict[str, Any] = {}
     provider: PortalOAuthProvider | None = None
     if public_url is not None:
@@ -109,7 +109,16 @@ def create_server(
     add_resources(server, portal, environment, token_for)
     log_in_again = "Reconnect the connector to sign in again." if provider else "Log in again to get a new token."
 
-    failure = make_failure(environment, log_in_again)
+    add_bundle_tools(server, portal, environment, token_for, make_failure(environment, log_in_again))
+    return server
+
+
+def add_bundle_tools(
+    server: MCPServer, portal: PortalClient, environment: str, token_for: TokenProvider,
+    failure: Callable[[Exception], ToolError], owner_for: Callable[[Context], str | None] = lambda _ctx: None,
+) -> None:
+    """The nine bundle tools. owner_for says whose drafts these are; without it a draft belongs to its token."""
+    service = BundleService(portal, environment)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def get_bundle_options(ctx: Context) -> BundleOptions:
@@ -218,7 +227,7 @@ def create_server(
         or the errors, to the user.
         """
         try:
-            return await service.create_draft(token_for(ctx), bundle)
+            return await service.create_draft(token_for(ctx), bundle, owner=owner_for(ctx))
         except (PortalError, ValueError) as error:
             raise failure(error) from error
 
@@ -226,7 +235,7 @@ def create_server(
     async def get_bundle_draft(draft_id: UUID, ctx: Context) -> BundleDraft:
         """Retrieve one of your drafts: its current version, validation result and summary."""
         try:
-            return await service.get_draft(token_for(ctx), draft_id)
+            return await service.get_draft(token_for(ctx), draft_id, owner=owner_for(ctx))
         except (PortalError, ValueError) as error:
             raise failure(error) from error
 
@@ -243,7 +252,7 @@ def create_server(
         mismatch, retrieve the latest draft and review it before editing again.
         """
         try:
-            return await service.update_draft(token_for(ctx), draft_id, version, bundle)
+            return await service.update_draft(token_for(ctx), draft_id, version, bundle, owner=owner_for(ctx))
         except (PortalError, ValueError) as error:
             raise failure(error) from error
 
@@ -259,11 +268,9 @@ def create_server(
         result. If the bundle changed since review, nothing is created and a new version is returned for review.
         """
         try:
-            return await service.confirm(token_for(ctx), draft_id, version)
+            return await service.confirm(token_for(ctx), draft_id, version, owner=owner_for(ctx))
         except (PortalError, ValueError) as error:
             raise failure(error) from error
-
-    return server
 
 
 def main() -> None:

@@ -79,6 +79,120 @@ The server has two sign-in modes, chosen with `MCP_AUTH`. Either way every tool 
 
 To try OAuth on your own machine with Claude Code, run the container with `-e MCP_AUTH=oauth -e MCP_PUBLIC_URL=http://localhost:8010 -p 127.0.0.1:8010:8000`, add the server without a header (`claude mcp add --transport http bundles-dev-oauth http://localhost:8010/mcp`), then choose Authenticate in `/mcp`. Use `localhost` throughout, not `127.0.0.1`.
 
+## Olympia Portal server (IRIS sign-in)
+
+`portal_mcp` puts the bundle and report tools behind **one address, with the IRIS sign-in**. Each person gets only the tools an IRIS administrator opened for them. It runs as two containers of the same code:
+
+- **For IRIS Chat** (private). People never sign in to it: they are already signed in to Chat through IRIS.
+- **For Claude and ChatGPT** (public, optional). People click Connect and sign in with IRIS. See "Claude and ChatGPT" below.
+
+The two servers above, with the portal's own sign-in, are unchanged.
+
+In IRIS, the add-on **External MCP tools** (`external_mcp_tools`) opens these tools. It can be limited to some tool groups:
+
+| Tool group | On the Users screen | Tools |
+| --- | --- | --- |
+| `bundles` | Look up bundles | Look up products and existing bundles (5 tools) |
+| `bundles_create` | Create bundles | The same, plus draft, update and confirm (all 9 bundle tools) |
+| `reports` | Reseller reports | `list_resellers`, `get_commission_report` |
+| `commission` | Commission | `list_resellers`, `get_commission_rules`, `propose_commission_rules`, `calculate_commission` |
+
+A new grant covers every group, including ones added later. Clicking a group off limits it to the ones left.
+
+The groups are `TOOL_GROUPS` and the table is `TOOL_NEEDS`, both in `portal_mcp/access.py`. The server sends the groups to IRIS when it starts, and keeps trying until IRIS takes them, so a new group needs no change in IRIS. To add a tool, put it in a group in `TOOL_NEEDS`; add the group to `TOOL_GROUPS` if it is new. Because a new group opens at once for everyone whose grant has no limit, a sensitive tool needs its own check in the portal.
+
+A tool a person may not use is missing from their list and refused if called. A tool with no entry is refused for everyone, and a test fails until it has one. The portal's own roles still apply on top.
+
+What happens on a request from IRIS Chat:
+
+1. Chat sends the person's IRIS token. The server asks IRIS whose it is (`GET /api/oidc/userinfo`) and accepts only tokens issued to Chat. IRIS's answer is reused for up to 60 seconds.
+2. When a tool runs, the server swaps the token at IRIS for a pass valid for one portal, and the pass at the portal for a short session on the person's linked account. The session is reused until a minute before it ends. The IRIS token is never sent to the portal.
+3. The tool calls the portal as that person.
+
+It offers no prompts or resources, and drafts belong to the IRIS user, so they survive a new portal session but not a restart.
+
+### Claude and ChatGPT
+
+With `MCP_AUTH=oauth` the server signs people in through IRIS itself (`portal_mcp/connect.py`):
+
+1. Claude opens this server's page, `/connect`. It names the app that is asking and has one button, **Continue with IRIS**. No password is typed there.
+2. IRIS signs the person in, or recognizes them, and sends the browser to `/iris/callback`.
+3. The server keeps the person's IRIS tokens and gives Claude random tokens of its own. From then on a request works as it does for Chat.
+
+- The person needs the IRIS add-on `portal_apps`, at least one tool group, and a linked portal account. `portal_apps` alone opens no tool.
+- Claude's access lasts an hour and renews itself. The connection ends after 14 unused days, when the add-on is removed (within a minute), or when this server restarts: people then connect again.
+- While IRIS cannot be reached, requests get a 503 and the connection is kept. Disconnecting still works.
+- To close it, take `IRIS_CONNECT_CLIENT_SECRET` out of the secrets file and run `./deploy/up-portal.sh <environment>` again.
+- This server refuses Chat's IRIS tokens, and IRIS refuses this server's tokens for its own tools, so neither opens the other.
+- What the tools return goes to Anthropic or OpenAI. Grant `portal_apps` only to people who may use portal data there.
+
+Setup, once per environment: register the sign-in in IRIS (Developer, IRIS Chat, **Register the sign-in for Claude and ChatGPT**) with the address in `CONNECT_PUBLIC_URL`, add the secret to `deploy/<environment>.secrets` as `IRIS_CONNECT_CLIENT_SECRET`, point the Cloudflare tunnel's `CONNECT_PUBLIC_URL` at `CONNECT_HOST_PORT`, and run `./deploy/up-portal.sh <environment>`. People then add `<CONNECT_PUBLIC_URL>/mcp` in Claude or ChatGPT, without a client ID or secret.
+
+### What IRIS and the portal must provide
+
+**None of this is live until both exist.** Until then every request gets a 401.
+
+- **IRIS** `GET /api/oidc/userinfo` also returns `client_id`, the app the token was issued to, and `external_mcp_tools`, the ids of the tool groups the person may use.
+- **IRIS** `POST /api/oidc/tool-groups` takes this server's tool groups as `[{"id", "label", "note"}]`, authenticated the same way as the next one. Until the server has started once against an IRIS, its Users screen has no groups to choose from.
+- **IRIS** `POST /api/oidc/token` accepts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token`, `subject_token_type`, `requested_token_type` (jwt) and `audience` (`portal-<environment>`), authenticated with this server's client id and secret (HTTP Basic). It answers `{"access_token": "<signed pass>", ...}`.
+  - The pass is a JWT signed RS256 with IRIS's signing key and its `kid` in the header. The portal requires `iss` (the IRIS issuer), `aud` (one string, the audience asked for), `sub` (the IRIS user id), `jti` (random, at least 16 characters), `iat` and `exp` as whole seconds at most 120 apart. `name` and `email` are shown to the portal administrator who links the account.
+- **IRIS** has the add-ons `external_mcp_tools` and `portal_apps`, and an app `portal-mcp-<environment>` for this server.
+- **Portal** `POST /mcp/auth/exchange` takes `{"pass": "..."}` and answers like the login: `{"access_token": "<64 hex>", "expires_in": 900, "user": {...}}`. For a person with no linked account it answers 403 with code `not_linked`.
+  - The portal needs `IRIS_ISSUER` and `IRIS_PASS_PUBLIC_KEYS` (`{"<kid>": "<PEM>"}`) in its constants vault, and an administrator links each person at `/iris-accounts` after their first try. Only portal administrators can check and create bundles.
+
+### Try it on your own machine first
+
+This runs the real server with a stand-in for IRIS and for the portal's sign-in. It needs no Docker.
+
+```bash
+.venv/bin/python dev/local_test.py --check                                      # sample data: run the checks and stop
+.venv/bin/python dev/local_test.py --portal https://vt.olympia-development.com   # real development data, stays running
+```
+
+With `--portal` you sign in once in the terminal and every test person acts as you in that portal, so a confirmed bundle is really created there (inactive). Production addresses are refused. While it runs, connect Claude Code as one of the test people:
+
+```bash
+claude mcp add --transport http portal-local-bundles http://127.0.0.1:8790/mcp --header "Authorization: Bearer dev-bundles"
+```
+
+The other people are `dev-lookup`, `dev-reports`, `dev-commission`, `dev-sales` and `dev-unlinked`. This does not test IRIS's or the portal's own code, or Chat.
+
+To test the portal's own sign-in code as well (`/mcp/auth/exchange`, `/iris-accounts` and the linked account's permissions), once it is on a development portal:
+
+```bash
+.venv/bin/python dev/local_test.py --portal-settings     # the two settings to put in that portal's constants vault
+.venv/bin/python dev/local_test.py --portal https://vt.olympia-development.com --real-exchange
+```
+
+The first run lists the test people at `/iris-accounts` on that portal. Link `dev-bundles` to a portal administrator and `dev-reports` to a different account that may see the reports, then run it again. The portal then trusts a key on your machine (`logs/local-test-signing-key.pem`, not committed), so use a development portal only and replace both settings with IRIS's afterwards.
+
+### Try IRIS, IRIS Chat and this server together
+
+This runs all three from the checkouts beside this one, against a development portal, with nothing deployed. It needs Docker Desktop, the Ollama app, and `IRIS` and `iris-chat` checked out beside this repository on the branches to test.
+
+```bash
+.venv/bin/python dev/full-stack/run.py up                # start; the first run also creates the test people
+.venv/bin/python dev/full-stack/run.py portal-settings   # the two settings for the portal's constants vault
+.venv/bin/python dev/full-stack/run.py check             # sign in as each person and try the tools
+.venv/bin/python dev/full-stack/run.py down              # stop; users and chats are kept
+```
+
+Then open http://localhost:3080 (Chat) and http://localhost:3000 (IRIS). IRIS starts empty, a small local model stands in for IRIS's own, and Studio, web search and document search are not started. The portal is a real one: a confirmed bundle is really created there (inactive).
+
+### Run it
+
+It must run on the same machine as the IRIS it uses, because it joins IRIS's docker network. The one for Chat publishes no port and needs no tunnel. Development and staging use QA IRIS; production uses production IRIS.
+
+```bash
+install -m 600 /dev/null deploy/staging.secrets   # an empty file only you can read, not committed
+nano deploy/staging.secrets                       # add the line IRIS_CLIENT_SECRET=<from IRIS>
+./deploy/up-portal.sh staging
+```
+
+Then point that Chat at it (in the iris-chat `.env`): `PORTAL_MCP_ENABLED=true` and `PORTAL_MCP_URL=http://portal-staging:8000/mcp`.
+
+Settings: `IRIS_INTERNAL_URL`, `IRIS_CLIENT_ID` and `IRIS_CLIENT_SECRET` are required. Optional: `IRIS_AUDIENCE` (default `portal-<PORTAL_ENV>`) and `IRIS_CHAT_CLIENT_ID` (default `open-webui`).
+
 ## Set up your environment
 
 Docker is the runtime for the MCP server. Use the Python virtual environment below to run the tests.

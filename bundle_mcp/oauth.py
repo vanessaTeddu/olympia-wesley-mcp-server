@@ -269,7 +269,7 @@ ASSET_URLS = {
 }
 
 
-def _security_headers(form_action: str) -> dict[str, str]:
+def security_headers(form_action: str) -> dict[str, str]:
     """Headers for every login page.
 
     Styles, scripts, and images must come from this server. Fonts and framing are blocked.
@@ -296,13 +296,11 @@ def _page(
         purpose=purpose,
     )
     form_action = f"'self' {return_origin}" if return_origin else "'self'"
-    return HTMLResponse(body, status_code=status, headers=_security_headers(form_action))
+    return HTMLResponse(body, status_code=status, headers=security_headers(form_action))
 
 
-def add_login_page(
-    server: Any, provider: PortalOAuthProvider, environment: str, purpose: str = "create product bundles"
-) -> None:
-    render = functools.partial(_page, purpose=purpose)
+def add_login_assets(server: Any) -> None:
+    """The files the sign-in pages link to (ASSET_URLS)."""
 
     @server.custom_route("/login.css", methods=["GET"])
     async def login_css(request: Request) -> Response:
@@ -315,6 +313,13 @@ def add_login_page(
     @server.custom_route("/login-logo.png", methods=["GET"])
     async def login_logo(request: Request) -> Response:
         return Response(_LOGIN_LOGO, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+
+def add_login_page(
+    server: Any, provider: PortalOAuthProvider, environment: str, purpose: str = "create product bundles"
+) -> None:
+    add_login_assets(server)
+    render = functools.partial(_page, purpose=purpose)
 
     @server.custom_route("/login", methods=["GET", "POST"])
     async def login(request: Request) -> Response:

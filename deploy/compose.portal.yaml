@@ -1,0 +1,80 @@
+# The Olympia Portal server: the bundle and report tools behind one address, signed in through IRIS.
+# Separate from compose.yaml, whose servers use the portal's own sign-in.
+# Start it with: ./deploy/up-portal.sh <development|staging|production>, on the machine that runs that IRIS.
+#
+# portal   for IRIS Chat. It publishes no port and needs no tunnel: only containers on IRIS's docker network can reach
+#          it, at http://portal-<environment>:8000/mcp.
+# connect  for Claude and ChatGPT (off unless its secret is set). Public through the Cloudflare tunnel, so it is a
+#          container of its own that does not accept Chat's tokens.
+
+name: portal-${PORTAL_ENV:?Set PORTAL_ENV in the settings file}
+
+services:
+  portal:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: olympia-portal-mcp:${PORTAL_ENV}
+    command: ["python", "-m", "portal_mcp.server"]
+    container_name: portal-${PORTAL_ENV}
+    networks: [iris]
+    environment:
+      PORTAL_ENV: ${PORTAL_ENV}
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:?Set PORTAL_BASE_URL in the settings file}
+      MCP_ALLOWED_HOSTS: portal-${PORTAL_ENV}
+      IRIS_INTERNAL_URL: ${IRIS_INTERNAL_URL:?Set IRIS_INTERNAL_URL in the settings file}
+      IRIS_CLIENT_ID: ${IRIS_CLIENT_ID:?Set IRIS_CLIENT_ID in the settings file}
+      IRIS_CLIENT_SECRET: ${IRIS_CLIENT_SECRET:?Put IRIS_CLIENT_SECRET in deploy/<environment>.secrets}
+    restart: unless-stopped
+    mem_limit: 512m  # IRIS runs on this machine too
+    volumes:
+      - logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  connect:
+    profiles: [connect]
+    image: olympia-portal-mcp:${PORTAL_ENV}
+    pull_policy: never  # it exists nowhere else: without this, Compose tries to download it before building it
+    depends_on: [portal]  # which builds the image
+    command: ["python", "-m", "portal_mcp.server"]
+    container_name: portal-connect-${PORTAL_ENV}
+    networks: [iris]
+    # Only this machine can reach the port; the Cloudflare tunnel forwards public traffic to it.
+    ports:
+      - "127.0.0.1:${CONNECT_HOST_PORT:?Set CONNECT_HOST_PORT in the settings file}:8000"
+    environment:
+      MCP_AUTH: oauth
+      MCP_PUBLIC_URL: ${CONNECT_PUBLIC_URL:?Set CONNECT_PUBLIC_URL in the settings file}
+      PORTAL_ENV: ${PORTAL_ENV}
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL}
+      IRIS_INTERNAL_URL: ${IRIS_INTERNAL_URL}
+      IRIS_CLIENT_ID: ${IRIS_CLIENT_ID}
+      IRIS_CLIENT_SECRET: ${IRIS_CLIENT_SECRET}
+      IRIS_PUBLIC_URL: ${IRIS_PUBLIC_URL:?Set IRIS_PUBLIC_URL in the settings file}
+      IRIS_CONNECT_CLIENT_ID: ${IRIS_CONNECT_CLIENT_ID:?Set IRIS_CONNECT_CLIENT_ID in the settings file}
+      IRIS_CONNECT_CLIENT_SECRET: ${IRIS_CONNECT_CLIENT_SECRET:-}  # empty: this server refuses to start
+    restart: unless-stopped
+    mem_limit: 512m
+    volumes:
+      - connect-logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+networks:
+  iris:
+    name: ${IRIS_NETWORK:?Set IRIS_NETWORK in the settings file}
+    external: true
+
+# The MCP traffic logs. They hold bundle details and report results: restrict access.
+volumes:
+  logs:
+  connect-logs:

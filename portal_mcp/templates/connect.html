@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect · {{ environment | upper }} portal</title>
+  <link rel="stylesheet" href="{{ assets.css }}">
+</head>
+<body>
+  <main class="card">
+    <header class="card-header">
+      <div class="brand-row">
+        <img class="logo" src="{{ assets.logo }}" alt="Olympia and Wesley" width="132" height="33">
+        <p class="env env-{{ environment }}">{{ environment | capitalize }} portal</p>
+      </div>
+      <h1>Connect with IRIS</h1>
+      {% if asking %}
+        <p class="description">{{ asking }} wants to use the Olympia Portal tools as you.</p>
+      {% endif %}
+    </header>
+
+    {% if message %}
+      <p class="alert" role="alert">{{ message }}</p>
+    {% endif %}
+
+    {% if asking %}
+      <div class="password-notice">
+        <strong>Only continue if you started this</strong>
+        <p>You go back to {{ returns_to }}. That app will see the portal data its tools return for you.</p>
+      </div>
+      {# Keep the method, the action and the field names "request" and "proof": the server reads them. #}
+      <form method="post" action="/connect">
+        <input type="hidden" name="request" value="{{ request_id }}">
+        <input type="hidden" name="proof" value="{{ proof }}">
+        <button type="submit">Continue with IRIS</button>
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>

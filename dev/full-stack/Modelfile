@@ -1,0 +1,3 @@
+# Stands in for IRIS's own AI models. The tool list alone does not fit Ollama's default context.
+FROM qwen3:4b
+PARAMETER num_ctx 32768

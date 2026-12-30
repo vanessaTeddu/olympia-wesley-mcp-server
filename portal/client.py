@@ -408,6 +408,14 @@ class PortalClient:
         data = await self._request("POST", "/mcp/auth/login", None, json={"username": username, "password": password})
         return LoginResult.model_validate(data)
 
+    async def exchange(self, iris_pass: str) -> LoginResult:
+        """A short portal session for the account linked to the person an IRIS-signed pass names."""
+        try:
+            data = await self._request("POST", "/mcp/auth/exchange", None, json={"pass": iris_pass})
+            return LoginResult.model_validate(data)
+        except ValueError:  # never repeat the answer: it may hold a token
+            raise PortalUnavailable("bad_response", "The portal did not answer with a session.") from None
+
     async def logout(self, token: str) -> None:
         await self._request("POST", "/mcp/auth/logout", token)
 

@@ -7,3 +7,7 @@ build/
 dist/
 /logs/
 /local-plans/
+# The IRIS client secret for the Olympia Portal server. Never commit it.
+/deploy/*.secrets
+# The local IRIS, Chat and portal server secrets (dev/full-stack/run.py). Never commit it.
+/dev/full-stack/.env

@@ -1,0 +1,145 @@
+# IRIS, IRIS Chat and the Olympia Portal server together on one development machine. Start it with run.py, not directly.
+#
+# All of them share one network (`net`), as IRIS's own services do, so http://localhost:3000 is the same IRIS for the
+# browser, for Chat and for the Olympia Portal server. Sign-in needs that: its address is part of every pass.
+#
+# IRIS starts empty with IRIS_ENV=dev, which switches off its email, HubSpot, website writes, paid APIs and bots.
+# Chat uses the real iris-chat settings; only what cannot work here is changed below.
+
+name: iris-local
+
+services:
+  net:
+    image: registry.k8s.io/pause:3.10
+    ports:
+      - "127.0.0.1:3000:3000"   # IRIS
+      - "127.0.0.1:3080:3080"   # IRIS Chat
+      - "127.0.0.1:8795:8795"   # the Olympia Portal server, for run.py check
+      - "127.0.0.1:8796:8796"   # the same server for Claude, signed in through IRIS
+
+  iris:
+    build:
+      context: ../../../IRIS
+      dockerfile: ../olympia-wesley-mcp-server/dev/full-stack/iris.Dockerfile
+    network_mode: service:net
+    depends_on: [net]
+    environment:
+      IRIS_ENV: dev
+      IRIS_PUBLIC_URL: http://localhost:3000
+      CHAT_URL: http://localhost:3080
+      # The AI model: Ollama on this machine, in the place of IRIS's own server.
+      AI_PROVIDER: ruby
+      RUBY_BASE_URL: http://host.docker.internal:11434/v1
+      RUBY_MODEL: iris-local
+      OLYMPIA_RUBY_API_KEY: ollama
+    volumes:
+      - iris-data:/iris/app/backend/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "5", "http://127.0.0.1:8000/api/health"]
+      interval: 5s
+      timeout: 6s
+      retries: 60
+
+  frontend:
+    build:
+      context: ../../../IRIS
+      dockerfile: docker/frontend.Dockerfile
+    network_mode: service:net
+    depends_on:
+      iris:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 6s
+      retries: 30
+
+  portal:
+    build:
+      context: ../..
+    command: ["python", "-m", "portal_mcp.server"]
+    network_mode: service:net
+    depends_on:
+      iris:
+        condition: service_healthy
+    environment:
+      MCP_PORT: "8795"
+      PORTAL_ENV: development
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:-https://vt.olympia-development.com}
+      IRIS_INTERNAL_URL: http://localhost:8000
+      IRIS_CLIENT_ID: portal-mcp-development
+      IRIS_CLIENT_SECRET: ${PORTAL_CLIENT_SECRET:?Start this with run.py}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8795), 3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  connect:
+    build:
+      context: ../..
+    command: ["python", "-m", "portal_mcp.server"]
+    network_mode: service:net
+    depends_on:
+      iris:
+        condition: service_healthy
+    environment:
+      MCP_PORT: "8796"
+      MCP_AUTH: oauth
+      MCP_PUBLIC_URL: ${CONNECT_PUBLIC_URL:-http://localhost:8796}
+      PORTAL_ENV: development
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:-https://vt.olympia-development.com}
+      IRIS_INTERNAL_URL: http://localhost:8000
+      IRIS_CLIENT_ID: portal-mcp-development
+      IRIS_CLIENT_SECRET: ${PORTAL_CLIENT_SECRET:?Start this with run.py}
+      IRIS_PUBLIC_URL: http://localhost:3000
+      IRIS_CONNECT_CLIENT_ID: portal-connect-development
+      IRIS_CONNECT_CLIENT_SECRET: ${CONNECT_CLIENT_SECRET:?Start this with run.py}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8796), 3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  chat:
+    extends:
+      file: ../../../iris-chat/compose.yaml
+      service: openwebui
+    image: iris-chat:dev-local
+    network_mode: service:net
+    networks: !reset null
+    ports: !reset []
+    restart: "no"
+    depends_on:
+      frontend:
+        condition: service_healthy
+      portal:
+        condition: service_healthy
+    environment:
+      PORT: "3080"
+      WEBUI_SESSION_COOKIE_SECURE: "false"   # http on this machine
+      WEBUI_AUTH_COOKIE_SECURE: "false"
+      ENABLE_WEB_SEARCH: "false"
+      # The small model answers one request at a time, so nothing else may hold up the question.
+      ENABLE_TITLE_GENERATION: "false"
+      ENABLE_TAGS_GENERATION: "false"
+      ENABLE_FOLLOW_UP_GENERATION: "false"
+      # Without IRIS Studio and the skills, which are not started here.
+      DEFAULT_MODEL_METADATA: >-
+        {"toolIds": ["server:mcp:portal"], "capabilities": {"vision": false, "web_search": false, "code_interpreter": false}}
+      TOOL_SERVER_CONNECTIONS: >-
+        [{"type": "mcp", "url": "http://localhost:8000/api/mcp", "path": "", "auth_type": "system_oauth", "key": "",
+          "config": {"enable": true, "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+          "info": {"id": "iris", "name": "IRIS", "description": "IRIS logistics, sales and SEO tools"}},
+         {"type": "mcp", "url": "http://localhost:8795/mcp", "path": "", "auth_type": "system_oauth", "key": "",
+          "config": {"enable": true, "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+          "info": {"id": "portal", "name": "Olympia Portal", "description": "Dr. Script portal tools"}}]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "5", "http://127.0.0.1:3080/health"]
+      interval: 10s
+      timeout: 6s
+      retries: 60
+
+volumes:
+  iris-data:
+  data:   # Chat's, named in iris-chat's compose.yaml

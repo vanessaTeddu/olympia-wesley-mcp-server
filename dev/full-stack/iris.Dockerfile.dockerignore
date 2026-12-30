@@ -1,0 +1,14 @@
+# Used with iris.Dockerfile in place of IRIS's own .dockerignore, so repeat that one here.
+.git
+secrets/
+**/node_modules
+**/.next
+**/__pycache__
+*.bundle
+*.tar
+*.tar.zst
+models/
+# What this checkout's own IRIS left behind: its database, its signing key and its settings. The local IRIS starts empty.
+app/backend/data
+**/.env
+**/*.env

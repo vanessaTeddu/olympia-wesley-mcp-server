@@ -1,6 +1,7 @@
 """Keep bundle drafts for the life of one server process and create the approved ones in the portal.
 
-Every draft belongs to the person whose token made it. The portal's validation hash never leaves this module:
+Every draft belongs to the person who made it: to `owner` when the caller names one (needed when a person's portal
+token changes while they work), otherwise to the token that made it. The portal's validation hash never leaves this module:
 confirm sends the hash stored with the version the user approved, so the model cannot supply or change it.
 """
 
@@ -31,19 +32,21 @@ class BundleService:
         # One request at a time per draft, so an edit and a confirmation cannot race. Held across portal calls.
         self._locks: dict[UUID, asyncio.Lock] = {}
 
-    async def create_draft(self, token: str, spec: BundleSpec) -> BundleDraft:
+    async def create_draft(self, token: str, spec: BundleSpec, *, owner: str | None = None) -> BundleDraft:
         result = await self._portal.validate_bundle(token, spec.to_portal())
         draft_id = uuid4()
-        self._remember(draft_id, self._view(draft_id, 1, spec, result), self._owner(token), result)
+        self._remember(draft_id, self._view(draft_id, 1, spec, result), owner or self._owner(token), result)
         return self._drafts[draft_id].draft.model_copy(deep=True)
 
-    async def get_draft(self, token: str, draft_id: UUID) -> BundleDraft:
-        return self._get(token, draft_id).draft.model_copy(deep=True)
+    async def get_draft(self, token: str, draft_id: UUID, *, owner: str | None = None) -> BundleDraft:
+        return self._get(owner or self._owner(token), draft_id).draft.model_copy(deep=True)
 
-    async def update_draft(self, token: str, draft_id: UUID, version: int, spec: BundleSpec) -> BundleDraft:
+    async def update_draft(
+        self, token: str, draft_id: UUID, version: int, spec: BundleSpec, *, owner: str | None = None
+    ) -> BundleDraft:
         """Replace the whole bundle, validate it again, and advance the version."""
         async with self._lock(draft_id):
-            stored = self._get(token, draft_id)
+            stored = self._get(owner or self._owner(token), draft_id)
             self._check_version(stored.draft, version)
             if stored.confirmed is not None:
                 raise ValueError("This draft is already created in the portal. Create a new draft to make changes.")
@@ -51,9 +54,9 @@ class BundleService:
             self._remember(draft_id, self._view(draft_id, stored.draft.version + 1, spec, result), stored.owner, result)
             return self._drafts[draft_id].draft.model_copy(deep=True)
 
-    async def confirm(self, token: str, draft_id: UUID, version: int) -> ConfirmedBundle:
+    async def confirm(self, token: str, draft_id: UUID, version: int, *, owner: str | None = None) -> ConfirmedBundle:
         async with self._lock(draft_id):
-            stored = self._get(token, draft_id)
+            stored = self._get(owner or self._owner(token), draft_id)
             self._check_version(stored.draft, version)
             if stored.confirmed is not None:
                 # A retry returns the original result; the portal would answer the same way.
@@ -126,10 +129,10 @@ class BundleService:
     def _lock(self, draft_id: UUID) -> asyncio.Lock:
         return self._locks.setdefault(draft_id, asyncio.Lock())
 
-    def _get(self, token: str, draft_id: UUID) -> _Stored:
+    def _get(self, owner: str, draft_id: UUID) -> _Stored:
         stored = self._drafts.get(draft_id)
         # Someone else's draft looks the same as a missing one.
-        if stored is None or stored.owner != self._owner(token):
+        if stored is None or stored.owner != owner:
             raise ValueError("Draft not found. Create a new draft.")
         return stored
 
