@@ -8,7 +8,7 @@ This repository holds **three MCP servers**, built into one image and run as sep
 | --- | --- | --- | --- |
 | Bundle builder | `bundle_mcp` | Looks up products and builds product bundles. | 9 (listed below) |
 | Reports | `reports_mcp` | Reseller commission reports and commission calculation. See [Commission reports](#commission-reports). | 5 |
-| Alerts | `alerts_mcp` | [Checks connectivity and lists SI submission failures](#local-alerts-mcp-server). | 2 |
+| Alerts | `alerts_mcp` | [Checks connectivity and lists SI and Portal alerts](#alerts). | 25 |
 
 Shared code (sign-in settings, the traffic log, failure messages, how a server starts) lives in `mcp_common.py`. Each server has its own tools, instructions, port, public address and sign-in return address, so a chat app connects to each one separately. The rest of this page is about the bundle builder unless a section says otherwise.
 
@@ -142,19 +142,19 @@ Reports and alerts reuse the image after the bundle container starts.
 ./deploy/up.sh staging
 ```
 
-| Settings file | Portal | Bundle builder: public address | Port | Reports: public address | Port |
-| --- | --- | --- | --- | --- | --- |
-| `deploy/development.env` | `vt.olympia-development.com` | `https://mcp-server-dev.olympia-wesley.ai` | 8012 | `https://mcp-reports-dev.olympia-wesley.ai` | 8022 |
-| `deploy/staging.env` | `qa.olympia-development.com` | `https://mcp-server-staging.olympia-wesley.ai` | 8013 | `https://mcp-reports-qa.olympia-wesley.ai` | 8023 |
-| `deploy/production.env` | `olympiapharmacy.drscriptportal.com` | `https://mcp-server.olympia-wesley.ai` (run only on the company server) | 8014 | `https://mcp-reports.olympia-wesley.ai` (same) | 8024 |
+| Settings file | Portal | Bundle builder: public address | Port | Reports: public address | Port | Alerts: public address | Port |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `deploy/development.env` | `vt.olympia-development.com` | `https://mcp-server-dev.olympia-wesley.ai` | 8012 | `https://mcp-reports-dev.olympia-wesley.ai` | 8022 | `http://localhost:8032` | 8032 |
+| `deploy/staging.env` | `qa.olympia-development.com` | `https://mcp-server-staging.olympia-wesley.ai` | 8013 | `https://mcp-reports-qa.olympia-wesley.ai` | 8023 | `https://mcp-alerts-qa.olympia-wesley.ai` | 8033 |
+| `deploy/production.env` | `olympiapharmacy.drscriptportal.com` | `https://mcp-server.olympia-wesley.ai` (run only on the company server) | 8014 | `https://mcp-reports.olympia-wesley.ai` (same) | 8024 | `https://mcp-alerts.olympia-wesley.ai` | 8034 |
 
-The reports settings are `REPORTS_HOST_PORT`, `REPORTS_PUBLIC_URL` and `REPORTS_EXTRA_REDIRECTS` (the reports server's own `MCP_EXTRA_REDIRECTS`). The reports hostnames are not created yet: each needs its own Cloudflare tunnel route. `tests/test_deploy_files.py` fails if an environment lacks a setting, two servers share a port or address, or the Dockerfile copies a file that `.dockerignore` blocks (it lists what the build may see, so a new top-level file or folder must be added there).
+The reports settings are `REPORTS_HOST_PORT`, `REPORTS_PUBLIC_URL` and `REPORTS_EXTRA_REDIRECTS` (the reports server's own `MCP_EXTRA_REDIRECTS`). The alerts settings are `ALERTS_HOST_PORT`, `ALERTS_PUBLIC_URL` and `ALERTS_EXTRA_REDIRECTS` (the alerts server's own `MCP_EXTRA_REDIRECTS`). Development uses localhost for Alerts until its Cloudflare tunnel is ready. The reports hostnames are not created yet: each needs its own Cloudflare tunnel route. `tests/test_deploy_files.py` fails if an environment lacks a setting, two servers share a port or address, or the Dockerfile copies a file that `.dockerignore` blocks (it lists what the build may see, so a new top-level file or folder must be added there).
 
 - The settings files hold addresses only. Never put passwords or tokens in them.
 - The ports are published on `127.0.0.1` only. Point each server's Cloudflare tunnel route at `http://localhost:<its port>` on the same machine.
 - Containers restart on their own after a crash or reboot (`unless-stopped`). A restart or redeploy signs everyone out, because sign-ins live in memory.
-- Each server keeps its MCP traffic log in its own volume (`bundles-<env>_logs` and `bundles-<env>_reports_logs`) across redeploys. The reports log holds report results, so restrict access to it.
-- Useful commands: `docker logs -f bundles-<env>` (or `reports-<env>`), and `docker compose --env-file deploy/<env>.env -f deploy/compose.yaml down` to stop one environment.
+- Each server keeps its MCP traffic log in its own volume (`bundles-<env>_logs`, `bundles-<env>_reports_logs` and `bundles-<env>_alerts_logs`) across redeploys. Restrict access to these volumes. Reports logs contain report results and Alerts logs contain full alert results, which can include patient identifiers and payment messages.
+- Useful commands: `docker logs -f bundles-<env>` (or `docker logs -f reports-<env>` or `docker logs -f alerts-<env>`), and `docker compose --env-file deploy/<env>.env -f deploy/compose.yaml down` to stop one environment.
 
 ## Run the MCP server
 
@@ -240,70 +240,46 @@ To use them from IRIS Chat (Open WebUI v0.13.5):
 
 This server keeps registrations in memory, so a redeploy forgets Chat's. Chat's code re-registers when it finds its client rejected at the next sign-in. None of this has been tried end to end.
 
-## Local alerts MCP server
+## Alerts
 
-Alerts runs in its own container. `alerts_status` checks connectivity without querying the portal.
-`si_submission_failures` takes no arguments and reads Rx send and SI order failures from
-`GET /mcp/alerts/si/submission-failures` as the signed-in user.
-`si_missing_rx_id` lists completed submissions missing an SI Rx ID.
-`si_stalled_orders` lists overdue pending and processing orders.
-`si_stuck_locks` lists stuck order, PDF and Rx send locks across all drivers, including expired undeleted locks.
-`si_missing_patient_link` lists prescriptions missing a patient row (null uuid) or the SI patient link for a completed submission (ps_patient_id).
-`si_wrong_patient` lists SI order errors indicating a patient mismatch.
-`si_order_missing_items` lists existing SI orders with response errors that may indicate missing items.
-`si_missing_rx_pdf` lists missing or empty Rx PDFs by medication status.
-`si_stuck_submissions` lists queued or processing Rx submissions.
-`si_insufficient_qty` checks for insufficient SI quantity.
-`si_replacement_missing_original` lists replacements missing an original SI Rx ID.
-`si_possible_duplicate_rx` checks for possible duplicate Rx submissions.
-`si_never_queued` lists prescriptions never queued for SI.
-`si_inbound_rx_failed` lists inbound SI prescriptions missing from Portal.
-`si_cron_inactivity` checks for possible send or order cron outage.
-`si_clarification_hold` checks for prolonged clarification hold.
-`si_missing_provider_address` checks for missing provider address in the SI request.
+These 25 read-only tools belong to the **alerts server** (`alerts_mcp`). Connect it as its own server (for example `alerts-dev`). It uses the same sign-in modes and `MCP_EXTRA_REDIRECTS` rules as the bundle builder and reports server. People sign in to each server separately. Its instructions (`alerts_mcp/instructions.py`) are checked by `tests/test_alerts_server.py`.
 
-Portal checks
+| Tool | What it does |
+| --- | --- |
+| `alerts_status` | Checks MCP connectivity without querying the portal. |
+| `si_submission_failures` | Reads Rx send and SI order failures from `GET /mcp/alerts/si/submission-failures` as the signed-in user. |
+| `si_missing_rx_id` | Lists completed submissions missing an SI Rx ID. |
+| `si_stalled_orders` | Lists overdue pending and processing orders. |
+| `si_stuck_locks` | Lists stuck order, PDF and Rx send locks across all drivers, including expired undeleted locks. |
+| `si_missing_patient_link` | Lists prescriptions missing a patient row (null uuid) or the SI patient link for a completed submission (ps_patient_id). |
+| `si_wrong_patient` | Lists SI order errors indicating a patient mismatch. |
+| `si_order_missing_items` | Lists existing SI orders with response errors that may indicate missing items. |
+| `si_missing_rx_pdf` | Lists missing or empty Rx PDFs by medication status. |
+| `si_stuck_submissions` | Lists queued or processing Rx submissions. |
+| `si_insufficient_qty` | Checks for insufficient SI quantity. |
+| `si_replacement_missing_original` | Lists replacements missing an original SI Rx ID. |
+| `si_possible_duplicate_rx` | Checks for possible duplicate Rx submissions. |
+| `si_never_queued` | Lists prescriptions never queued for SI. |
+| `si_inbound_rx_failed` | Lists inbound SI prescriptions missing from Portal. |
+| `si_cron_inactivity` | Checks for possible send or order cron outage. |
+| `si_clarification_hold` | Checks for prolonged clarification hold. |
+| `si_missing_provider_address` | Lists products with missing provider addresses in SI requests. |
+| `portal_missing_ups_label` | Lists completed print jobs without a UPS label. |
+| `portal_possible_reprint` | Lists previously printed jobs awaiting another print. |
+| `portal_stuck_print_jobs` | Lists stuck print jobs. |
+| `portal_paid_orders_in_created` | Lists paid orders still in created status. |
+| `portal_pending_vendor_orders` | Lists vendor orders still created or pending in Portal. |
+| `portal_migrations_lock` | Lists potentially stuck migrations locks. |
+| `portal_approved_unpaid_rx` | Lists approved prescriptions without payment. |
 
-- `portal_missing_ups_label` — Printed without a UPS label
-- `portal_possible_reprint` — Possible repeat print
-- `portal_stuck_print_jobs` — Stuck print jobs
-- `portal_paid_orders_in_created` — Paid orders still in created status
-- `portal_pending_vendor_orders` — Vendor orders still created or pending in Portal
-- `portal_migrations_lock` — Potentially stuck migrations lock
-- `portal_approved_unpaid_rx` — Approved prescriptions without payment
+All tools take no arguments. The 24 SI and Portal checks read from `GET /mcp/alerts/si/...` or `GET /mcp/alerts/portal/...` as the signed-in user. Each check's description in `alerts_mcp/server.py` explains how to interpret the results and which checks to run next. An empty result means no issue was found within that check's scope. A failed query leaves the status unknown.
 
-All SI and Portal tools take no arguments and use the same signed-in session. OAuth sign-in uses the configured portal.
+To use Alerts locally, run `./deploy/up.sh development` and connect an OAuth client on the same machine to `http://localhost:8032/mcp`. Sign in and run `alerts_status`.
 
-For a local smoke test with a fictional portal, run from the repo root:
+To check discovery without signing in, run `curl -i http://localhost:8032/.well-known/oauth-protected-resource/mcp` (expect 200) and `curl -i http://localhost:8032/mcp` (expect 401). To stop Alerts alone, run `docker compose --env-file deploy/development.env -f deploy/compose.yaml stop alerts`.
 
-```sh
-PORTAL_ENV=development PORTAL_BASE_URL=https://portal.test MCP_PORT=8032 \
-  MCP_AUTH=oauth MCP_PUBLIC_URL=http://localhost:8032 .venv/bin/python -m alerts_mcp.server
-```
+To use Alerts from IRIS Chat, follow the [commission reports registration steps](#commission-reports) with the Alerts URL and connection id. The development tunnel is pending. Once it is ready:
 
-In another terminal, check discovery and authentication:
-
-```sh
-curl -i http://localhost:8032/.well-known/oauth-protected-resource/mcp
-curl -i http://localhost:8032/mcp
-```
-
-Expect 200 with the resource URL, then 401 without credentials. Stop the Python process with Ctrl+C
-before starting Docker on the same port.
-
-For a Cloudflare tunnel running on the laptop, route the alerts hostname to
-`http://127.0.0.1:8032` for development, 8033 for staging or 8034 for production.
-Set `ALERTS_PUBLIC_URL` in the corresponding environment file to the HTTPS origin without a path
-or trailing slash. The configured hostnames follow the reports naming pattern with `alerts` in place of `reports`.
-
-```sh
-./deploy/up.sh development
-curl -i https://mcp-alerts-dev.olympia-wesley.ai/.well-known/oauth-protected-resource/mcp
-```
-
-Verify the resource matches the public URL ending in `/mcp`. Register that resource in the chat app
-with OAuth and ask it to run `alerts_status`. To stop alerts alone:
-
-```sh
-docker compose --env-file deploy/development.env -f deploy/compose.yaml stop alerts
-```
+1. Route the development hostname to `http://127.0.0.1:8032` on the Docker host. Set `ALERTS_PUBLIC_URL` in `deploy/development.env` to the HTTPS origin without a path or trailing slash and rerun `./deploy/up.sh development`.
+2. Check `/.well-known/oauth-protected-resource/mcp` on that origin. Verify the resource matches the public URL ending in `/mcp`.
+3. Register that resource with OAuth using `alerts-dev`. The id must match the callback in `ALERTS_EXTRA_REDIRECTS`. Use `alerts-mcp-qa` for staging and `alerts-prod` for production. Save the Alerts connection's own OAuth client information separately from Reports.

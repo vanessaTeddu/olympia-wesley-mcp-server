@@ -1,10 +1,12 @@
 import asyncio
+import re
 from unittest.mock import Mock
 
 import httpx
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from alerts_mcp.instructions import MAX_LENGTH, server_instructions
 from alerts_mcp.server import create_server
 from fake_portal import TOKEN
 from portal.client import PortalClient
@@ -152,9 +154,29 @@ PORTAL_CHECKS = [
 CHECKS = [(tool, f"si/{path}", rows) for tool, path, rows in SI_CHECKS] + PORTAL_CHECKS
 
 
+@pytest.mark.parametrize("environment", ["development", "staging", "production"])
+@pytest.mark.parametrize("oauth", [True, False])
+def test_alert_instructions(environment, oauth):
+    public_url = "https://alerts.example.com" if oauth else None
+    server = create_server(Mock(spec=PortalClient), environment, public_url=public_url)
+    text = server_instructions(environment, oauth)
+    assert server.instructions == text
+    assert len(text) <= MAX_LENGTH
+    assert f"the {environment.upper()} portal" in text
+    assert ("real data" in text) == (environment == "production")
+    assert ("a test environment" in text) == (environment != "production")
+    assert ("reconnect the connector" if oauth else "new token") in text
+
+
 def test_shared_alert_instructions():
     server = create_server(Mock(spec=PortalClient), "development", token_for=lambda ctx: "fake")
     instructions = server.instructions
+    tools = asyncio.run(server.list_tools())
+    assert set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", instructions)) == {tool.name for tool in tools}
+    assert "Never guess contact details" in instructions
+    assert "Base findings only on tool results and user-provided facts" in instructions
+    assert "Keep possible risks distinct from confirmed impact" in instructions
+    assert "Use placeholders for missing values" in instructions
     assert "daily" not in instructions.lower() and "anytime" not in instructions.lower()
     assert "do not recommend Rx ReQueue" in instructions
     assert "Apply exceptions and no-requeue rules before defaults" in instructions
@@ -172,10 +194,10 @@ def test_portal_guidance_is_visible_in_tool_discovery():
     guidance = {
         "portal_missing_ups_label": ("last label error", "without saving an error", "Ignore UPS Gold", "New Shipment first", "Re-Queue the print job only"),
         "portal_possible_reprint": ("print_fetch_updated_date", "presc_status", "order_status", "requested a reprint", "stop the second print"),
-        "portal_stuck_print_jobs": ("printer and print page", "unassigned_job", "Dev"),
-        "portal_paid_orders_in_created": ("Confirm payment first", "Dev", "status correction"),
+        "portal_stuck_print_jobs": ("printer and print page", "unassigned_job", "David"),
+        "portal_paid_orders_in_created": ("Confirm payment first", "David", "status correction"),
         "portal_pending_vendor_orders": ("vendor_driver", "confirm directly with DrugZone", "processing"),
-        "portal_migrations_lock": ("Dev immediately", "lock_id", "take the site down"),
+        "portal_migrations_lock": ("David immediately", "lock_id", "take the site down"),
         "portal_approved_unpaid_rx": ("Rx created_date", "latest card attempt", "no attempt is recorded", "card decline", "patient team"),
     }
     for name, phrases in guidance.items():
@@ -198,7 +220,7 @@ def test_si_guidance_is_visible_in_tool_discovery():
     assert "ship_state CA" in failures and "Do not requeue" in failures
     assert "parent_id" in descriptions["si_replacement_missing_original"]
     assert "Do not requeue" in descriptions["si_order_missing_items"]
-    assert "Dev immediately" in descriptions["si_cron_inactivity"]
+    assert "David immediately" in descriptions["si_cron_inactivity"]
     assert "/pharmacy/surescripts-log" in descriptions["si_inbound_rx_failed"]
     assert "/prescriptions/review-clarification/{presc_id}" in descriptions["si_clarification_hold"]
 
